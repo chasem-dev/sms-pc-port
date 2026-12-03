@@ -66,6 +66,23 @@ Then build and run:
 
 `./run.sh --headless` (or `SMS_HEADLESS=1`) renders offscreen through EGL with no window.
 
+### Linux ARM64 and cross-compilation
+
+For an ARM64 target (`aarch64-linux-gnu`), build directly with CMake and the
+target's SDL2, EGL and OpenGL development libraries:
+
+```sh
+cmake -S . -B build/linux-arm64 -DSMS_ARCH=64 -DSMS_GX_BUILD_TESTS=OFF
+cmake --build build/linux-arm64 --target sms --parallel
+```
+
+For cross-compilation, also pass `-DCMAKE_TOOLCHAIN_FILE=/path/to/toolchain.cmake`.
+The toolchain selects the compiler, sysroot and binary utilities; the build
+uses `CMAKE_OBJCOPY`, including an explicit selection in the toolchain or on
+the command line. CMake's default `SMS_ARCH=auto` prefers 32-bit when the
+compiler can build it and otherwise keeps the toolchain's default word size.
+It checks the resulting pointer size rather than guessing from processor names.
+
 ## macOS
 
 macOS builds an **x86_64** program by default, which runs natively on Intel Macs and under **Rosetta 2** on Apple Silicon.

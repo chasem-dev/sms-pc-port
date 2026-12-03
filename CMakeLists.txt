@@ -40,26 +40,37 @@ set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O2 -g" CACHE STRING "" FORCE)
 set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O2 -g" CACHE STRING "" FORCE)
 
 # --- Target word size -------------------------------------------------------
-# The game assumes 32-bit pointers (pointer-in-u32 slots, in-place relocated
-# resource structs). Build -m32 when the host has multilib; otherwise fall back
-# to -m64 so compile work can proceed.
+# The original game assumes 32-bit pointers (pointer-in-u32 slots, in-place
+# relocated resource structs). Prefer a 32-bit build when the toolchain can
+# produce one; otherwise use its default word size and the port's 64-bit support.
 set(SMS_ARCH "auto" CACHE STRING "auto, 32 or 64")
+if(NOT SMS_ARCH MATCHES "^(auto|32|64)$")
+  message(FATAL_ERROR "SMS_ARCH must be auto, 32 or 64")
+endif()
+math(EXPR _default_arch "${CMAKE_SIZEOF_VOID_P} * 8")
+set(_requested_arch "${SMS_ARCH}")
 if(SMS_ARCH STREQUAL "auto")
+  set(SMS_ARCH 32)
+endif()
+if(NOT SMS_ARCH STREQUAL "${_default_arch}")
   include(CheckCXXSourceCompiles)
-  set(CMAKE_REQUIRED_FLAGS "-m32")
-  set(CMAKE_REQUIRED_LINK_OPTIONS "-m32")
-  check_cxx_source_compiles("#include <cstdio>\nint main(){std::puts(\"\");return 0;}" SMS_HAVE_M32)
-  unset(CMAKE_REQUIRED_FLAGS)
-  unset(CMAKE_REQUIRED_LINK_OPTIONS)
-  if(SMS_HAVE_M32)
-    set(SMS_ARCH 32)
+  include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_FLAGS "-m${SMS_ARCH}")
+  set(CMAKE_REQUIRED_LINK_OPTIONS "-m${SMS_ARCH}")
+  check_cxx_source_compiles("#include <cstdio>\nstatic_assert(sizeof(void*) * 8 == ${SMS_ARCH}, \"wrong pointer size\");\nint main(){std::puts(\"\");return 0;}"
+    SMS_CAN_BUILD_${SMS_ARCH}BIT)
+  cmake_pop_check_state()
+  if(SMS_CAN_BUILD_${SMS_ARCH}BIT)
+    add_compile_options(-m${SMS_ARCH})
+    add_link_options(-m${SMS_ARCH})
+  elseif(_requested_arch STREQUAL "auto")
+    set(SMS_ARCH ${_default_arch})
+    message(STATUS "32-bit mode is unavailable; using the toolchain's ${SMS_ARCH}-bit default")
   else()
-    set(SMS_ARCH 64)
-    message(WARNING "-m32 does not link here (install gcc-multilib g++-multilib); building -m64")
+    message(FATAL_ERROR "The toolchain cannot build a ${SMS_ARCH}-bit program with -m${SMS_ARCH}")
   endif()
 endif()
-add_compile_options(-m${SMS_ARCH})
-add_link_options(-m${SMS_ARCH})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # RUNPATH, not RPATH: a toolchain's library directory (the launcher's conda
   # tools add one to every link) then finds only the game's own libraries.
@@ -67,7 +78,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # an older libdrm there stops a newer Mesa loading: no window and no EGL.
   add_link_options("LINKER:--enable-new-dtags")
 endif()
-message(STATUS "SMS port: building -m${SMS_ARCH}")
+message(STATUS "SMS port: building ${SMS_ARCH}-bit for ${CMAKE_SYSTEM_PROCESSOR}")
 
 # --- Decomp translation units -----------------------------------------------
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
