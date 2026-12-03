@@ -2,7 +2,7 @@ Reason: port: code-mod hooks (sms_modhook.h): BetterSunshineEngine's extended Ma
 --- a/src/Player/MarioDraw.cpp
 +++ b/src/Player/MarioDraw.cpp
 @@ -39,6 +39,36 @@
- extern unkTMarioAnimeFilesStruct portExport_marioAnimeFiles[] __asm__("marioAnimeFiles") __attribute__((alias("_ZL15marioAnimeFiles")));
+ extern unkTMarioAnimeFilesStruct portExport_marioAnimeFiles[sizeof(marioAnimeFiles) / sizeof(marioAnimeFiles[0])] __asm__("marioAnimeFiles") __attribute__((alias("_ZL15marioAnimeFiles")));
  #endif
  
 +#ifdef TARGET_PC
