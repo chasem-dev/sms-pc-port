@@ -167,19 +167,17 @@ endif()
 
 include(ExternalProject)
 set(_eclipse_lib "${CMAKE_BINARY_DIR}/eclipse-build/libsms_eclipse.a")
-# The library is its own CMake project: give it the game's objcopy (macOS has
-# only llvm-objcopy, which it would not find by itself) and, on macOS, the
-# game's architecture (x86_64 under Rosetta, or native arm64).
+# The library is its own CMake project: use the same objcopy as the game
+# and, on macOS, the game's architecture (x86_64 under Rosetta, or native arm64).
+set(_eclipse_platform_args "-DCMAKE_OBJCOPY:FILEPATH=${CMAKE_OBJCOPY}")
 if(APPLE)
-  set(_eclipse_platform_args -DCMAKE_OBJCOPY=${SMS_OBJCOPY} -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+  list(APPEND _eclipse_platform_args -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
     -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT})
   if(SMS_MAC_ARM64)
     # The mods reach game addresses as the game does (docs/MACOS-ARM64.md):
     # through tools/gameptr's pass, rebased above PAGEZERO.
     list(APPEND _eclipse_platform_args -DSMS_GAMEPTR_PLUGIN=${SMS_GAMEPTR_PLUGIN} -DSMS_GAMEPTR_HASH=${_gameptr_hash})
   endif()
-else()
-  set(_eclipse_platform_args -DCMAKE_OBJCOPY=${CMAKE_OBJCOPY})
 endif()
 list(APPEND _eclipse_platform_args -DPython3_EXECUTABLE=${Python3_EXECUTABLE})
 ExternalProject_Add(sms_eclipse_build
@@ -201,7 +199,7 @@ ExternalProject_Add(sms_eclipse_build
 # it loads it, and BetterSunshineEngine's start threads and allocate from the
 # game's heaps.
 ExternalProject_Add_Step(sms_eclipse_build rename_new
-  COMMAND ${SMS_OBJCOPY} --redefine-syms=${CMAKE_BINARY_DIR}/game_new_syms.txt ${_eclipse_lib}
+  COMMAND "${CMAKE_OBJCOPY}" --redefine-syms=${CMAKE_BINARY_DIR}/game_new_syms.txt ${_eclipse_lib}
   DEPENDEES build)
 
 # Functions the mods call out of line that the decomp only has inline, and

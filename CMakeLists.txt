@@ -353,17 +353,14 @@ else()
   set(_sz m)
 endif()
 if(APPLE)
-  # Mach-O adds an extra leading underscore; GNU binutils objcopy does not
-  # rewrite Mach-O archives — use llvm-objcopy (Homebrew llvm).
+  # Mach-O adds an extra leading underscore.
   set(_object_prefix "_")
-  find_program(SMS_OBJCOPY NAMES llvm-objcopy
-    PATHS "$ENV{SMS_LLVM_BIN}" /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin
-    NO_DEFAULT_PATH)
-  if(NOT SMS_OBJCOPY)
-    find_program(SMS_OBJCOPY NAMES llvm-objcopy)
-  endif()
-  if(NOT SMS_OBJCOPY)
-    message(FATAL_ERROR "llvm-objcopy required on macOS (brew install llvm)")
+  if(NOT CMAKE_OBJCOPY)
+    # Apple toolchains may not find the Homebrew LLVM tools. GNU objcopy
+    # cannot rewrite Mach-O archives; respect a toolchain/user selection.
+    find_program(CMAKE_OBJCOPY NAMES llvm-objcopy
+      HINTS "$ENV{SMS_LLVM_BIN}" /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin
+      REQUIRED)
   endif()
 elseif(WIN32)
   # COFF adds a leading underscore to each 32-bit C++ symbol.
@@ -372,15 +369,16 @@ elseif(WIN32)
   else()
     set(_object_prefix "")
   endif()
-  set(SMS_OBJCOPY objcopy)
 else()
   set(_object_prefix "")
-  set(SMS_OBJCOPY objcopy)
+endif()
+if(NOT CMAKE_OBJCOPY)
+  message(FATAL_ERROR "Set CMAKE_OBJCOPY to an objcopy compatible with the target object format")
 endif()
 file(WRITE ${CMAKE_BINARY_DIR}/game_new_syms.txt
   "${_object_prefix}_Znw${_sz} __sms_game_new\n${_object_prefix}_Zna${_sz} __sms_game_new_array\n${_object_prefix}_ZdlPv __sms_game_delete\n${_object_prefix}_ZdaPv __sms_game_delete_array\n")
 add_custom_command(TARGET sms_game POST_BUILD
-  COMMAND ${SMS_OBJCOPY} --redefine-syms=${CMAKE_BINARY_DIR}/game_new_syms.txt $<TARGET_FILE:sms_game>
+  COMMAND "${CMAKE_OBJCOPY}" --redefine-syms=${CMAKE_BINARY_DIR}/game_new_syms.txt $<TARGET_FILE:sms_game>
   COMMENT "Renaming the game's global operator new/delete" VERBATIM)
 
 # --- Platform layer ---------------------------------------------------------
