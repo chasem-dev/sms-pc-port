@@ -47,6 +47,13 @@ Saving and loading happen in `ApplicationSaveStateFrame` (patch `zzzz-savestate-
   ones back after restoring the memory.
 - No disc read or interrupt work is outstanding (`port_dvd_busy`, `port_os_irq_work_pending`).
 
+Settling host work must also let lower-priority game workers collect their results and block again.
+The plaza's THP decoder runs below the main game thread's priority: completing its host decode can leave
+it ready to run, which `port_irq_check` alone cannot schedule. The save-state busy check gives those
+workers a bounded turn and settles any further host work before comparing thread signatures or copying
+memory. A worker still ready after that budget keeps the game busy; the compatibility check remains in
+place.
+
 Saves happen only in a level, while it plays (`TMarDirector` state 4, no stage change pending). In the pause
 menu `SAVE_STATE` opens the state menu instead, and loads happen there too. A save that finds a disc read,
 interrupt work or the audio DSP under way keeps the press for the next frames, up to about half a second,
@@ -166,3 +173,12 @@ SMS_SHOTS=5190,5790,5900 build/linux-64/sms /path/to/GMSE01.iso
 Field 5900 shows Mario back where he was at 5190. `SMS_MEM_MB=80` makes the same run load the portable
 way, since the memory is another size. With `SMS_AUDIO_WAV`, the audio after the load matches the audio
 after the save.
+
+The deterministic clock decodes THP video on the game CPU and does not cover the asynchronous worker
+handoff. With a working headless OpenGL driver, this separate test saves once in the plaza and requires
+all nine restores to be exact, with private temporary saves and caches. Set `SMS_HD_CUTSCENES` to an
+installed HD movie pack to exercise its longer decodes too:
+
+```sh
+SMS_HD_CUTSCENES=/path/to/pack bash tools/tests/check_savestate_threads.sh build/linux-64/sms /path/to/GMSE01.iso
+```
