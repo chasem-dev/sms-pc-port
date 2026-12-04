@@ -330,12 +330,54 @@ static void writeLodPack() {
 #endif
 }
 
+static int testPeekRegions(u8* xfb) {
+    GXSetCopyClear(GXColor{0, 0, 0, 255}, 0xFFFFFF);
+    for (float scale : {1.0f, 2.0f, 1.5f}) {
+        expect("peek region resize", gx::rendererResize(scale, 0));
+        for (int frame = 0; frame < 6; ++frame) {
+            GXCopyDisp(xfb, GX_TRUE);
+            colorSetup();
+            GXSetZMode(GX_TRUE, GX_ALWAYS, GX_TRUE);
+            colorQuad(10, 10, 310, 470, 255, 0, 0, 255, -1);
+            colorQuad(330, 10, 630, 470, 0, 0, 255, 255, -5);
+            // A small cluster persists, then moves outside its old readback
+            // rectangle, then reaches the EFB's edge. Test colour and depth:
+            // a miss must fall back safely instead of indexing outside a PBO.
+            const int group = frame / 2;
+            for (int i = 0; i < 4; ++i) {
+                const int x = group == 0 ? 80 + i : group == 1 ? 520 + i : 639 - i;
+                const int y = group == 2 ? 479 : 100 + i;
+                expectPixel("asynchronous peek region", x, y, group == 0 ? 255 : 0, 0, group == 1 ? 255 : 0);
+                u32 z = 0;
+                GXPeekZ(u16(x), u16(y), &z);
+                const int expected = group == 0 ? 0x199999 : group == 1 ? 0x800000 : 0xFFFFFF;
+                if (!near(int(z), expected, 2)) printf("depth got %u, want %d\n", z, expected);
+                expect("asynchronous region depth", near(int(z), expected, 2));
+            }
+        }
+    }
+    printf("peek regions: %d passed, %d failed\n", s_pass, s_fail);
+    GXPC_Shutdown();
+    std::filesystem::remove_all(s_lodPack);
+    return s_fail ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+    bool regionTest = false;
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--peek-regions")) {
+            regionTest = true;
+            for (int j = i; j < argc; ++j) argv[j] = argv[j + 1];
+            --argc;
+            --i;
+        }
     // Assertions need the current EFB, rather than the game's pipelined peeks.
 #ifdef _WIN32
-    _putenv_s("SMS_GX_SYNC_READS", "1");
+    _putenv_s("SMS_GX_SYNC_READS", regionTest ? "0" : "1");
+    if (regionTest) _putenv_s("SMS_GX_PEEK_REGIONS", "1");
 #else
-    setenv("SMS_GX_SYNC_READS", "1", 1);
+    setenv("SMS_GX_SYNC_READS", regionTest ? "0" : "1", 1);
+    if (regionTest) setenv("SMS_GX_PEEK_REGIONS", "1", 1);
 #endif
     // default to offscreen; `gx_selftest --window` shows the result instead
     writeLodPack();
@@ -363,6 +405,7 @@ int main(int argc, char** argv) {
     GXSetDispCopySrc(0, 0, 640, 480);
     GXSetDispCopyDst(640, 480);
     GXCopyDisp(xfb, GX_TRUE);  // clears the EFB
+    if (regionTest) return testPeekRegions(xfb);
     expectPixel("copy-clear background", 5, 5, 32, 48, 64);
 
     // 1. vertex colour through PASSCLR
