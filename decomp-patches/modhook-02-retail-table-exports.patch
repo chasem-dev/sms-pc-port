@@ -7,7 +7,7 @@ Reason: port: code mods (Super Mario Eclipse) reach these file-local tables by t
  };
 +#ifdef TARGET_PC
 +// Code mods (sms_mod/modhooks.h) name this by its retail map name.
-+extern TMapObjData* portExport_sObjDataTable[] __asm__("sObjDataTable") __attribute__((alias("_ZL13sObjDataTable")));
++extern TMapObjData* portExport_sObjDataTable[sizeof(sObjDataTable) / sizeof(sObjDataTable[0])] __asm__("sObjDataTable") __attribute__((alias("_ZL13sObjDataTable")));
 +#endif
  
  void TMapObjBase::setMatTable(J3DMaterialTable* table)
@@ -20,7 +20,7 @@ Reason: port: code mods (Super Mario Eclipse) reach these file-local tables by t
  
 +#ifdef TARGET_PC
 +// Code mods (sms_mod/modhooks.h) name this by its retail map name.
-+extern unkTMarioAnimeFilesStruct portExport_marioAnimeFiles[] __asm__("marioAnimeFiles") __attribute__((alias("_ZL15marioAnimeFiles")));
++extern unkTMarioAnimeFilesStruct portExport_marioAnimeFiles[sizeof(marioAnimeFiles) / sizeof(marioAnimeFiles[0])] __asm__("marioAnimeFiles") __attribute__((alias("_ZL15marioAnimeFiles")));
 +#endif
 +
  // clang-format off
@@ -53,7 +53,7 @@ Reason: port: code mods (Super Mario Eclipse) reach these file-local tables by t
 +#endif
 +#ifdef TARGET_PC
 +// Code mods (sms_mod/modhooks.h) name this by its retail map name.
-+extern GXColor portExport_bodyColor[] __asm__("bodyColor") __attribute__((alias("_ZL9bodyColor")));
++extern GXColor portExport_bodyColor[sizeof(bodyColor) / sizeof(bodyColor[0])] __asm__("bodyColor") __attribute__((alias("_ZL9bodyColor")));
 +#endif
  
  // UNUSED (0x2c): movement's dismount plays MSD_SE_YV_YOSHI1 through
