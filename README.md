@@ -115,7 +115,7 @@ Options can be kept in [`settings.txt`](settings.txt) (`resolution = 2`, `textur
 | `SMS_DISC_IMAGE=file` | disc image to use when none is passed |
 | `--headless` (after the image) or `SMS_HEADLESS=1` | no window, for testing (Linux only) |
 | `SMS_OVERLAY=1` | open the debug overlay at start |
-| `SMS_GX_SCALE=n` | render at n times the GameCube's resolution |
+| `SMS_GX_SCALE=n` | render at n times the GameCube's resolution; `auto` renders as wide as the picture is on screen and follows the window as it changes size |
 | `SMS_ANISO=n` | anisotropic filtering, 2 to 16 (up to what the GPU supports), for sharper textures at glancing angles; textures whose mipmap levels are an effect (such as the sea's sparkles) keep the GameCube's level of detail |
 | `SMS_FULLSCREEN=1` | borderless fullscreen at the desktop's resolution (on Windows, an undecorated normal window one row taller than the monitor, without an SDL fullscreen transition, so the driver does not promote it to a fullscreen flip that blanks the monitor); `exclusive` switches the display to `SMS_FULLSCREEN_MODE=WxH@Hz` (else the desktop's mode; on a monitor with Windows HDR on it stays borderless, since a mode switch can leave HDR's colours wrong). F11 or Alt+Enter toggles fullscreen while playing |
 | `SMS_DISPLAY=n` | the monitor to open on (0 is the primary one; by default, the one under the mouse) |
@@ -134,7 +134,7 @@ Options can be kept in [`settings.txt`](settings.txt) (`resolution = 2`, `textur
 | `SMS_FSR_MODE=quality` | with `fsr` or `nis`, render at a share of the picture's size on screen and upscale the rest: `native` (100%), `quality` (67%), `balanced` (59%), `performance` (50%) or `ultraperformance` (33%); it sets the internal resolution in place of `SMS_GX_SCALE` |
 | `SMS_WIDESCREEN=16:9` | widescreen (also `21:9`, `16:10`): a wider view, with the HUD and menus kept 4:3 in the middle; the map screen fills the whole width |
 | `SMS_FRAME_RATE=30`, `60`, or `120` | gameplay frame rate: 30 (GameCube native), 60 (port default), or 120 (optional) for the title, file select, episode select and stages; the boot logos and movies stay at 30 |
-| `SMS_WIDESCREEN_HUD=edges` | with widescreen, move the gameplay HUD's counters to the left edge and the water gauge to the right one, and the pause menu's Shine tracker, save state and settings hints and save state menu (and Eclipse's own HUD-side text) with them |
+| `SMS_WIDESCREEN_HUD=edges` | with widescreen, move the gameplay HUD's counters to the left edge and the water gauge to the right one, and the pause menu's Shine tracker, save state hint and save state menu (and Eclipse's own HUD-side text) with them |
 
 Optional mods, such as HD texture packs, go in [`mods/`](mods/README.md); `python3 tools/mods/get.py textures` downloads and installs the UHD texture pack there.
 Native mods, programs and Lua scripts that hook into the game, draw over it and add settings to its Mods menu (F1), go there too; they are made with the [mod SDK](https://github.com/chasem-dev/sms-mod-sdk), and [sms-mod-templates](https://github.com/chasem-dev/sms-mod-templates) has templates and example mods to start from.
@@ -217,7 +217,7 @@ The default keys are laid out for keyboard and mouse, with mouse look on:
 | Quit (asks first: Y, or Enter on Quit, quits; Esc, N or B stays) | Esc, or the pause menu's Quit Game |
 
 Esc asks before quitting, so a stray press does not lose unsaved progress: Cancel is picked to begin with, Left/Right (or the d-pad) moves between Quit and Cancel, and the mouse works too; the game keeps running behind the prompt but reads no input. Closing the window still quits straight away.
-The pause menu's last item, **Quit Game** (under Exit Area, or under Save where there is no Exit Area), opens the same prompt, so a controller can quit too; with a language pack it is that language's "Quit" from the file select.
+The pause menu's last item, **Quit Game** (under Options), opens the same prompt, so a controller can quit too; with a language pack it is that language's "Quit" from the file select.
 
 The warp menu lists every stage on the disc (Eclipse's too) and, under each, its episodes and secret courses with their names and scene files; picking one warps there straight away, as a pipe or the pause menu's Exit Area would, without the Shines that would unlock it.
 It warps while a stage is playing (not during a cutscene, dialogue or the pause menu); the game keeps running behind it but reads no input.
@@ -244,7 +244,7 @@ Super Mario Eclipse's stages have theirs in a pack made from its disc, which `to
 In Eclipse the radar and the full map show its Shines past the game's 120 as got or not, and the full map names its areas as its pause menu does.
 ### Settings menu
 
-The launcher's settings can be changed while you play. Pause the game, then press Y (F by default) at the pause menu's top right, under LOAD SAVE STATE, where it reads **SETTINGS** (both hints move left of the life meter while it is shown). The menu is drawn by the game in its own lettering and plays the pause menu's sounds. It has a page for each of the launcher's panes (**Graphics**, **Display**, **Gameplay**, **Controls**), and a **HUD** page of its own: up and down choose, left and right (or A) change an option or open a page, B goes back; hold X to hide the menu and look at the picture.
+The launcher's settings can be changed while you play. Pause the game and pick **Options**, the pause menu's item under Exit Area (under Save where there is none), above Quit Game; it is the file select's OPTIONS word, in the menu's lettering. The menu is drawn by the game in its own lettering and plays the pause menu's sounds. It has a page for each of the launcher's panes (**Graphics**, **Display**, **Gameplay**, **Controls**), and a **HUD** page of its own: up and down choose, left and right (or A) change an option or open a page, B goes back; hold X to hide the menu and look at the picture.
 Changes apply at once, behind the menu. They are the options of the same names in the launcher and `settings.txt`: started from SMS Launcher, the game saves each change to the file `SMS_SETTINGS_SAVE` names (JSON in the launcher's values), and the launcher keeps them as its settings when the game closes, so the next game starts with them. Without it they last until the game closes. The menu lists only what this computer can do (anisotropic filtering up to the card's limit, fullscreen resolutions the display offers, HDR only on an HDR display), and keeps the old setting when a new resolution or sample count does not fit in the card's memory.
 
 - **Graphics:** a preset (Low, Medium, High, Ultra, as in the launcher), resolution, anti-aliasing, FXAA, anisotropic filtering, sharpening, the upscaler and its quality, HD textures and how they load, shader warm-up and the heat-wave effect.

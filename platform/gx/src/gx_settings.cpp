@@ -62,8 +62,6 @@ int s_sizesDisplay = -1;  // the display the exclusive sizes were listed for
 // The launcher's choices (Picture sharpness and Anti-aliasing), so that what the menu picks is one it can keep.
 const float kScales[] = {1, 2, 3, 4};
 
-bool upscaling(int filter) { return filter == 3 || filter == 4; }
-
 void resolutionName(float v, char* out, size_t n) {
     if (v == 1.0f) snprintf(out, n, "Native");
     else if (v == floorf(v)) snprintf(out, n, "%dx", int(v));
@@ -110,6 +108,9 @@ void ensureResolution() {
     if (!s_choices[RESOLUTION].empty() && fabsf(now - listedFor) < 0.005f) return;
     listedFor = now;
     list(RESOLUTION, kScales, now, 0.0f, resolutionName);
+    Choice automatic = {};  // value 0: the scale follows the window (gx_resolution_fit.cpp)
+    snprintf(automatic.name, sizeof automatic.name, "Auto");
+    s_choices[RESOLUTION].insert(s_choices[RESOLUTION].begin(), automatic);
 }
 
 bool lessSize(const DisplaySize& a, const DisplaySize& b) { return a.w != b.w ? a.w < b.w : a.h < b.h; }
@@ -166,7 +167,7 @@ void build() {
     s_fsrPreferred = platformFsrModeAtStart() >= 0 ? platformFsrModeAtStart() : 1;
     // With FSR 1 or NIS at the start, the mode made the scale; SMS_GX_SCALE is the one to go back to without them.
     s_scaleOutsideFsr = efbScale();
-    if (upscaling(post.filter)) {
+    if (upscalingFilter(post.filter)) {
         const char* e = getenv("SMS_GX_SCALE");
         const float asked = e ? float(atof(e)) : 0.0f;
         s_scaleOutsideFsr = asked >= 1.0f ? std::min(8.0f, asked) : std::max(1.0f, floorf(efbScale() + 0.5f));
@@ -240,7 +241,7 @@ int available(int id) {
     if (!rendererReady()) return 0;
     build();
     switch (id) {
-    case RESOLUTION: return !upscaling(postSettings().filter);  // the upscaling mode sets it then
+    case RESOLUTION: return !upscalingFilter(postSettings().filter);  // the upscaling mode sets it then
     case MSAA: return rendererMaxSamples() >= 2;
     case ANISOTROPIC: return s_maxAniso >= 2.0f;
     case FSR_MODE: {
@@ -267,7 +268,7 @@ int get(int id) {
     if (c.empty()) return 0;
     const PostSettings post = postSettings();
     switch (id) {
-    case RESOLUTION: return nearest(c, efbScale());
+    case RESOLUTION: return autoResolution() ? 0 : nearest(c, efbScale());
     case MSAA: return nearest(c, float(rendererMsaa()));
     case ANISOTROPIC: return nearest(c, textureAniso());
     case FXAA: return post.fxaa ? 1 : 0;
@@ -310,6 +311,19 @@ int set(int id, int value) {
     case FULLSCREEN_TYPE: platformRequestExclusive(v >= 0.5f); return 1;
     case FULLSCREEN_SIZE: platformRequestFullscreenSize(choice.w, choice.h); return 1;
     case MONITOR: platformRequestDisplay(int(v + 0.5f)); return 1;
+    case RESOLUTION:
+        if (v == 0.0f) {  // Auto: from the window as it is now, then as it changes
+            const float scale = platformFitScale(1.0f);
+            if (scale <= 0.0f) return 0;
+            glt::sync([&] {
+                if (fabsf(scale - efbScale()) < 0.005f) return;
+                ok = rendererResize(scale, rendererMsaa());
+                if (ok) textureResetSamplers(textureAniso());  // an effect's LOD bias follows the resolution
+            });
+            if (ok) setAutoResolution(true);
+            return ok;
+        }
+        break;
     case MOUSE_LOOK: platformRequestMouseLook(v >= 0.5f); return 1;
     case RAW_MOUSE: platformRequestRawMouse(v >= 0.5f); return 1;
     case FSR_MODE: {
@@ -332,6 +346,7 @@ int set(int id, int value) {
         case RESOLUTION:
             ok = rendererResize(v, rendererMsaa());
             if (ok) {
+                setAutoResolution(false);
                 s_scaleOutsideFsr = v;
                 textureResetSamplers(textureAniso());  // an effect's LOD bias follows the resolution
             }
@@ -343,9 +358,9 @@ int set(int id, int value) {
             // FSR 1 and NIS draw at their mode's scale, as when the game starts with one; without them it is the
             // resolution again
             const int filter = int(v + 0.5f);
-            if (upscaling(filter) != upscaling(post.filter)) {
-                const float scale = upscaling(filter) ? fsrScale : s_scaleOutsideFsr;
-                if (upscaling(filter)) s_scaleOutsideFsr = efbScale();
+            if (upscalingFilter(filter) != upscalingFilter(post.filter)) {
+                const float scale = upscalingFilter(filter) ? fsrScale : s_scaleOutsideFsr;
+                if (upscalingFilter(filter)) s_scaleOutsideFsr = efbScale();
                 if (scale > 0.0f && fabsf(scale - efbScale()) >= 0.005f) {
                     ok = rendererResize(scale, rendererMsaa());
                     if (!ok) return;
@@ -398,7 +413,7 @@ extern "C" {
 const PortSetting* gx_port_settings(int* count) {
     static const PortSetting kTable[] = {
         row<RESOLUTION>("resolution", PORT_SETTINGS_PAGE_GRAPHICS, 10, "Resolution",
-                        "Sharper picture, but costs speed and memory. Native is the GameCube's own."),
+                        "Auto fits the window. Higher is sharper but slower. Native is the GameCube's."),
         row<MSAA>("msaa", PORT_SETTINGS_PAGE_GRAPHICS, 20, "Anti-Aliasing",
                   "Smooths the edges of shapes. Costs speed and memory at high resolutions."),
         row<FXAA>("fxaa", PORT_SETTINGS_PAGE_GRAPHICS, 30, "FXAA",

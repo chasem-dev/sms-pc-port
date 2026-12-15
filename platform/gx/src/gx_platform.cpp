@@ -485,16 +485,6 @@ const struct { const char* name; float ratio; } kFsrModes[] = {
     {"native", 1.0f}, {"quality", 1.5f}, {"balanced", 1.7f}, {"performance", 2.0f}, {"ultraperformance", 3.0f}};
 const int kFsrModeCount = int(sizeof kFsrModes / sizeof kFsrModes[0]);
 
-// The internal resolution that draws the picture at 1/ratio of its width on screen; the picture is as
-// wide as the window, or as the window's height allows at the game's shape unless it is stretched.
-float fsrInternalScale(float ratio, float outW, float outH, bool stretch, float* picWidth) {
-    const float wide = GXPC_GetWidescreen();
-    const float aspect = 4.0f / 3.0f * wide;
-    const float picW = stretch ? outW : std::min(outW, outH * aspect);
-    if (picWidth) *picWidth = picW;
-    return std::max(1.0f, std::min(8.0f, picW / (640.0f * wide * ratio)));
-}
-
 int fsrModeByName(const char* mode) {
     for (int i = 0; i < kFsrModeCount; i++)
         if (mode && !strcmp(mode, kFsrModes[i].name)) return i;
@@ -509,7 +499,7 @@ static float fsrScale(float scale, float outW, float outH) {
     if (index < 0 || outW <= 0.0f || outH <= 0.0f) return scale;
     const char* fit = getenv("SMS_ASPECT");
     float picW = 0.0f;
-    const float s = fsrInternalScale(kFsrModes[index].ratio, outW, outH, fit && !strcmp(fit, "stretch"), &picW);
+    const float s = fitScale(kFsrModes[index].ratio, outW, outH, fit && !strcmp(fit, "stretch"), &picW);
     logmsg("%s %s: the picture is %d pixels wide on screen, so internal resolution scale %.2f",
            strcmp(filter, "nis") == 0 ? "NIS" : "FSR 1", mode,
            int(picW + 0.5f), double(s));
@@ -679,6 +669,12 @@ bool openWindow(float scale, bool vulkan) {
                 outW = float(mw);
                 outH = float(mh);
             }
+        }
+        // the renderer has not read its picture settings yet
+        const char* fit = getenv("SMS_ASPECT");
+        if (autoResolution()) {
+            scale = fitScale(1.0f, outW, outH, fit && !strcmp(fit, "stretch"), nullptr);
+            logmsg("auto resolution: %dx%d on screen, internal resolution scale %.2f", int(outW), int(outH), double(scale));
         }
         scale = fsrScale(scale, outW, outH);
     }
@@ -1150,8 +1146,11 @@ int platformFsrModeAtStart() {
 #endif
 }
 float platformFsrScale(int mode) {
+    return mode >= 0 && mode < kFsrModeCount ? platformFitScale(kFsrModes[mode].ratio) : 0.0f;
+}
+float platformFitScale(float ratio) {
 #ifdef SMS_GX_HAVE_SDL2
-    if (s_mode != MODE_WINDOW || !s_window || mode < 0 || mode >= kFsrModeCount) return 0.0f;
+    if (s_mode != MODE_WINDOW || !s_window) return 0.0f;
     int w = 0, h = 0;
 #ifdef SMS_GX_HAVE_VULKAN
     if (s_vulkan) SDL_Vulkan_GetDrawableSize(s_window, &w, &h);
@@ -1159,9 +1158,9 @@ float platformFsrScale(int mode) {
 #endif
         SDL_GL_GetDrawableSize(s_window, &w, &h);
     if (w <= 0 || h <= 0) return 0.0f;
-    return fsrInternalScale(kFsrModes[mode].ratio, float(w), float(h), postSettings().aspect == 1, nullptr);
+    return fitScale(ratio, float(w), float(h), postSettings().aspect == 1, nullptr);
 #else
-    (void)mode;
+    (void)ratio;
     return 0.0f;
 #endif
 }
@@ -1252,7 +1251,10 @@ uint32_t GXPC_FrameCount(void) { return s_frame; }
 
 int GXPC_InitAuto(float efbScale) {
     if (rendererReady()) return 1;
-    if (const char* e = getenv("SMS_GX_SCALE")) efbScale = atof(e) >= 1.0 ? std::min(8.0f, float(atof(e))) : efbScale;
+    if (const char* e = getenv("SMS_GX_SCALE")) {
+        if (!strcmp(e, "auto")) setAutoResolution(true);  // set from the window once it is open
+        else efbScale = atof(e) >= 1.0 ? std::min(8.0f, float(atof(e))) : efbScale;
+    }
     if (envTrue("SMS_VSYNC")) s_vsync = strcmp(getenv("SMS_VSYNC"), "adaptive") == 0 ? -1 : 1;
     // SMS_GX_BACKEND=none: no window, no context, nothing drawn (a dedicated
     // server: the game runs on, as on a computer with no OpenGL at all)
@@ -1323,6 +1325,7 @@ void GXPC_Present(const void* xfb) {
         else
 #endif
             SDL_GL_GetDrawableSize(s_window, &w, &h);
+        autoResolutionFollow(w, h);
         double t0 = 0, t1 = 0, tSwapped = 0;
         // HDR (gx_hdr.cpp): Direct3D's swap chain is used on this thread, the window's, because DXGI may wait
         // for the window's thread, which must not be the one waiting for the GL thread below. So the picture's
