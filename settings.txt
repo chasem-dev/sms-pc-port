@@ -109,11 +109,18 @@ frame_rate = 60
 # all there are; L and R step through the areas you have been to.
 # pause_tracker = on
 # Save by itself where the game asks whether to save: after a Shine, a blue
-# coin, a nozzle's box and Yoshi. A Shine turns at the bottom left while it
-# saves. Anything the prompt has to ask about (no save file yet, a file saved
-# over since) still opens the prompt; so does a game over. Super Mario
-# Eclipse has its own (its settings' Save Prompts).
+# coin, a nozzle's box and Yoshi, and for the pause menu's Save and the
+# ending's. A Shine turns at the bottom left while it saves. Anything the
+# prompt has to ask about (a file saved over since, a damaged file) still
+# opens the prompt; so does a game over. Super Mario Eclipse has its own (its
+# settings' Save Prompts).
 # auto_save = off
+# Ask before making the save file on the memory card, and say "File created."
+# Off makes it without asking. On by default, as the game always has.
+# card_prompts = on
+# Show Saved as soon as the save is written, without the game's fixed wait.
+# Off by default.
+# instant_saves = off
 # The radar at the HUD's top right: the stage close around Mario, north up,
 # with an arrow for the way he faces and the stage's Shines and blue coins.
 # Its maps are in assets/maps (tools/radar/gen_maps.py makes them from the

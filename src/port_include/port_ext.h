@@ -106,10 +106,12 @@ typedef struct PortExtension {
 	// TFlagManager::setShineFlag set Shine `shine`'s flag for the first
 	// time; `total` Shines are on the file now.
 	void (*shineCollected)(int shine, int total);
-	// The stage is about to ask the player to save (TMarDirector's card save
-	// prompt), for `kind`: 1 a blue coin, 3 or 4 a nozzle's box opened for
-	// good, 5 Yoshi hatched, 6 a Shine. Return 1 to leave the prompt out (the
-	// extension saved, or the game need not); the stage goes on as after it.
+	// The game is about to ask the player to save, for `kind`: TMarDirector's
+	// prompt for 1 a blue coin, 3 or 4 a nozzle's box opened for good, 5 Yoshi
+	// hatched, 6 a Shine; or PORT_SAVE_PROMPT_CARD_SAVE, TCardSave's Save? (the
+	// pause menu's Save, the ending's, and any of those above that an extension
+	// left to the prompt). Return 1 to leave the prompt out (the
+	// extension saved, or the game need not); the game goes on as after a save.
 	int (*savePrompt)(int kind);
 	// TMarDirector::moveStage is about to leave for gpApplication.mNextArea,
 	// which the hook may change: every extension's chooseNextStage runs
@@ -426,6 +428,8 @@ void port_ext_camera(void* camera, float* eye, float* at, float* fovy);
 int port_ext_player_status(void* mario, unsigned* status, unsigned* arg, int force);
 int port_ext_player_damage(void* mario, int* amount);
 void port_ext_shine_collected(int shine, int total);
+// savePrompt's kind for TCardSave's own Save? prompt (zzzzzzzzzzz-card-01).
+#define PORT_SAVE_PROMPT_CARD_SAVE 8
 int port_ext_save_prompt(int kind);
 int port_ext_player_nozzle(void* mario, void* box, int* nozzle, int animate, int reason);
 // While set, TWaterGun::changeNozzle does not ask playerNozzle: its caller
