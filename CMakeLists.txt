@@ -528,6 +528,13 @@ if(SMS_GX_BUILD_TESTS AND NOT WIN32)
   target_link_libraries(sms_thread_cancel_test PRIVATE Threads::Threads)
   enable_testing()
   add_test(NAME sms_thread_cancel_test COMMAND sms_thread_cancel_test)
+  # The settings menu's saving (platform/misc/tests/port_settings_test.cpp): settings.txt rewritten
+  # without the launcher, the launcher's file with it.
+  add_executable(sms_port_settings_test platform/misc/tests/port_settings_test.cpp platform/misc/port_settings.cpp)
+  target_include_directories(sms_port_settings_test PRIVATE ${SMS_PORT_SRC}/port_include)
+  set_target_properties(sms_port_settings_test PROPERTIES CXX_STANDARD 11)
+  target_compile_options(sms_port_settings_test PRIVATE -Wall -Wextra)
+  add_test(NAME sms_port_settings_test COMMAND sms_port_settings_test)
 endif()
 if(APPLE)
   # Apple ld: -force_load pulls every member (like --whole-archive).
