@@ -412,13 +412,30 @@ bool same_game(const Info& a, const Info& b)
 }
 
 // The same game threads, waiting the same way, as when the state was saved.
-bool threads_match(const std::vector<Chunk>& chunks)
+bool threads_match(const std::vector<Chunk>& chunks, bool report = false)
 {
 	const std::vector<ThreadSig> threads = thread_sigs();
 	const Chunk* thrd = savestate::find_chunk(chunks, "THRD");
 	std::vector<ThreadSig> then(thrd ? thrd->rawSize / sizeof(ThreadSig) : 0);
-	return thrd && thrd->rawSize % sizeof(ThreadSig) == 0
-	       && savestate::chunk_data(*thrd, (uint8_t*)then.data(), then.size() * sizeof(ThreadSig)) && then == threads;
+	if (!thrd || thrd->rawSize % sizeof(ThreadSig) != 0
+	    || !savestate::chunk_data(*thrd, (uint8_t*)then.data(), then.size() * sizeof(ThreadSig)))
+		return false;
+	if (then == threads)
+		return true;
+	if (report) {
+		port_log("[savestate] thread count: saved %zu, current %zu\n", then.size(), threads.size());
+		for (size_t i = 0; i < then.size() && i < threads.size(); ++i) {
+			if (then[i] == threads[i])
+				continue;
+			for (int j = 0; j < 2; ++j) {
+				const ThreadSig& s = j ? threads[i] : then[i];
+				port_log("[savestate] %s thread %llx queue %llx mutex %llx held %llx state %u suspend %u priority %u\n",
+				         j ? "current" : "saved", (unsigned long long)s.thread, (unsigned long long)s.queue,
+				         (unsigned long long)s.mutex, (unsigned long long)s.heldMutex, s.state, s.suspend, s.priority);
+			}
+		}
+	}
+	return false;
 }
 
 // Whether this build can take a state saved as `saved` back exactly.
@@ -549,6 +566,20 @@ void port_savestate_hint(PortSaveStateHint* out)
 		out->hasImage[i] = port_button_glyph && port_button_glyph(PORT_PROMPT_SAVESTATE + i) != nullptr;
 }
 
+// A completion can wake a worker below the game's priority (THP's decoder
+// is 20, the game is 16). Its host work has finished, but it still has to
+// collect the result and return to its message queue before memory is safe
+// to copy. The game owns the emulated CPU while inspecting these records.
+static bool workers_ready()
+{
+	OSThread* list[64];
+	const int n = std::min(port_os_thread_list(list, 64), 64);
+	for (int i = 0; i < n; ++i)
+		if (list[i] != OSGetCurrentThread() && list[i]->state == OS_THREAD_STATE_READY && list[i]->suspend <= 0)
+			return true;
+	return false;
+}
+
 // Disc reads, interrupt work, or work on the port's own threads still under
 // way. The DSP's subframes (platform/audio/dsp_hle.cpp) and a movie's frame
 // (platform/thp/thp_decode.cpp) end in a moment, so those are waited for:
@@ -556,22 +587,27 @@ void port_savestate_hint(PortSaveStateHint* out)
 // of its frame (a frame has a handful).
 static bool game_busy(std::string* why = nullptr)
 {
-	for (int i = 0; i < 32 && (port_audio_dsp_busy() || port_thp_video_decode_busy() || port_os_irq_work_pending());
-	     i++) {
+	for (int i = 0; i < 32; ++i) {
+		// port_irq_check alone cannot run a woken lower-priority worker.
+		// Let it park; it may start another decode while filling its buffers.
+		port_os_run_lower(0.001);
+		if (!port_audio_dsp_busy() && !port_thp_video_decode_busy() && !port_os_irq_work_pending() && !workers_ready())
+			break;
 		port_audio_dsp_settle();
 		port_thp_video_decode_settle();
 		port_irq_check();
 	}
 	const bool disc = port_dvd_busy(), irq = port_os_irq_work_pending(), audio = port_audio_dsp_busy(),
-	           movie = port_thp_video_decode_busy();
+	           movie = port_thp_video_decode_busy(), threads = workers_ready();
 	if (why) {
 		why->clear();
 		for (const auto& r : { std::make_pair(disc, "disc"), std::make_pair(irq, "interrupts"),
-		                       std::make_pair(audio, "audio"), std::make_pair(movie, "movie") })
+		                       std::make_pair(audio, "audio"), std::make_pair(movie, "movie"),
+		                       std::make_pair(threads, "threads") })
 			if (r.first)
 				*why += (why->empty() ? "" : ", ") + std::string(r.second);
 	}
-	return disc || irq || audio || movie;
+	return disc || irq || audio || movie || threads;
 }
 
 // A save that finds the game busy waits for it: the press stays pending for the
@@ -686,7 +722,7 @@ int port_savestate_load_exact(const char* path, PortSaveStatePortable* portable,
 		port_log("[savestate] %s: the game is busy; loading the position only\n", path);
 		return 0;
 	}
-	if (!threads_match(chunks)) {
+	if (!threads_match(chunks, true)) {
 		port_log("[savestate] %s: the game's threads are not as they were; loading the position only\n", path);
 		return 0;
 	}
