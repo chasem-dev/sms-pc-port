@@ -4,9 +4,9 @@
     savestate_ranges.py --map sms.map --exe sms [--archive libsms_game.a ...]
 
 A save state copies the game's own global variables (platform/savestate), and
-only the link map says where the linker put them. This reads the map (GNU ld
-on Linux and Windows, ld64 on macOS), keeps the writable sections that came
-from the game's archives, merges the neighbours, and writes them with a
+only the link map says where the linker put them. This reads GNU ld and ELF LLD
+maps on Linux, GNU ld on Windows, and ld64 on macOS, keeps the writable sections
+that came from the game's archives, merges the neighbours, and writes them with a
 fingerprint of the build into the placeholder table in the executable (found by
 its magic; kRanges in platform/savestate/savestate.cpp). The fingerprint is a
 SHA-256 of the executable with the table blank, so two identical builds share
@@ -118,6 +118,29 @@ def ld64_ranges(lines, archives):
     return out
 
 
+def lld_ranges(lines, archives):
+    """ELF LLD map: writable archive-member input sections, with hex sizes."""
+    out = []
+    writable = False
+    output_column = None
+    for line in lines:
+        if line.split() == ["VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"]:
+            output_column = line.index("Out")
+            continue
+        fields = line.split(None, 4)
+        if output_column is None or len(fields) != 5 or not all(re.fullmatch(r"[0-9a-fA-F]+", x) for x in fields[:3]):
+            continue
+        start, size = int(fields[0], 16), int(fields[2], 16)
+        payload = fields[4].strip()
+        # The Out column starts output sections. Dot-prefixed local symbols
+        # in the Symbol column must not change the current section.
+        if len(line) > output_column and not line[output_column].isspace():
+            writable = bool(GNU_WRITABLE.fullmatch(payload))
+        elif writable and size and from_game(payload, archives):
+            out.append([start, start + size])
+    return out
+
+
 def merge(ranges):
     ranges = sorted(ranges)
     merged = []
@@ -140,7 +163,9 @@ def main():
     with open(args.map, encoding="utf-8", errors="replace") as f:
         lines = f.readlines()
     ld64 = any(line.startswith("# Object files:") for line in lines[:50])
-    ranges = merge(ld64_ranges(lines, archives) if ld64 else gnu_ranges(lines, archives))
+    lld = bool(lines and lines[0].split() == ["VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"])
+    parse = ld64_ranges if ld64 else lld_ranges if lld else gnu_ranges
+    ranges = merge(parse(lines, archives))
     if len(ranges) > MAX_RANGES:
         sys.exit(f"savestate_ranges: {len(ranges)} ranges, more than the table's {MAX_RANGES}")
 

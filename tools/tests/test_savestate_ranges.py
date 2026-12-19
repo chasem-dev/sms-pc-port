@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/savestate_ranges.py: the game's data found in GNU ld and ld64 link maps."""
+"""tools/savestate_ranges.py: the game's data found in GNU ld, ELF LLD and ld64 link maps."""
 import importlib.util
 import pathlib
 import unittest
@@ -69,6 +69,23 @@ class RangesTest(unittest.TestCase):
         self.assertTrue(ranges.from_game('/b/libsms_game.a[3](X.o)', self.archives))
         self.assertFalse(ranges.from_game('/b/libsms_gx.a[3](X.o)', self.archives))
         self.assertFalse(ranges.from_game('/b/CMakeFiles/sms.dir/libsms_game.cpp.o', self.archives))
+
+    def test_lld_keeps_only_writable_game_archive_sections(self):
+        text = """\
+             VMA              LMA     Size Align Out     In      Symbol
+          200000           200000       80     8 .data
+          200000           200000       20     8         /build path/libsms_game.a(A.o):(.data)
+          200000           200000        0     1                 .Ldata_alias
+          200020           200020       10     8         libsms_gx.a(gx.o):(.data)
+          200030           200030       10     8         libsms_eclipse.a(E.o):(.data)
+          300000           300000       80     8 .data.rel.ro
+          300000           300000       80     8         libsms_game.a(A.o):(.data.rel.ro)
+          400000           400000       80     8 .bss
+          400000           400000       30     8         libsms_game.a(B.o):(.bss)
+          400030           400030        0     8         libsms_game.a(C.o):(.bss)
+"""
+        found = ranges.merge(ranges.lld_ranges(text.splitlines(True), self.archives))
+        self.assertEqual(found, [[0x200000, 0x200020], [0x200030, 0x200040], [0x400000, 0x400030]])
 
 
 if __name__ == '__main__':
