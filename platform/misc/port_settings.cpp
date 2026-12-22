@@ -1,8 +1,11 @@
 // The settings menu's view of the options (port_settings.h): every module's table
 // joined into the launcher's pages, the launcher's graphics presets on top, and
-// what the menu changed saved for the launcher to keep (SMS_SETTINGS_SAVE).
+// what the menu changed saved: for the launcher to keep (SMS_SETTINGS_SAVE), else
+// in settings.txt.
 #include "port_settings.h"
+#include "port_character.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -259,8 +262,19 @@ std::string launcherValue(const PortSetting* s, int index, const char* text) {
 
 std::vector<std::pair<std::string, std::string>> s_saved;  // id, the launcher's value; in the order first changed
 
+bool forLauncher() {
+    const char* path = getenv("SMS_SETTINGS_SAVE");
+    return path && *path;
+}
+
+void recordForFile(const PortSetting* s, int index, const char* text);
+
 void record(const PortSetting* s, int index, const char* text) {
     if (!s->id) return;
+    if (!forLauncher()) {
+        recordForFile(s, index, text);
+        return;
+    }
     const std::string value = launcherValue(s, index, text);
     if (value.empty()) {
         port_log("[settings] %s: \"%s\" is not one of the launcher's values; not saved\n", s->id, text);
@@ -275,14 +289,15 @@ void record(const PortSetting* s, int index, const char* text) {
 }
 
 // The file is written whole and then put in place, so the launcher never reads half of it.
-FILE* openFile(const std::string& path) {
+FILE* openFile(const std::string& path, const char* mode = "wb") {
 #ifdef _WIN32
     const int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wide(size_t(n > 0 ? n : 1), L'\0');
     if (n <= 0 || !MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wide[0], n)) return nullptr;
-    return _wfopen(wide.c_str(), L"wb");
+    const std::wstring wideMode(mode, mode + strlen(mode));
+    return _wfopen(wide.c_str(), wideMode.c_str());
 #else
-    return fopen(path.c_str(), "wb");
+    return fopen(path.c_str(), mode);
 #endif
 }
 
@@ -300,18 +315,230 @@ bool replaceFile(const std::string& from, const std::string& to) {
 #endif
 }
 
+// Writes `text` to `path` whole, through `path`.tmp.
+bool writeWhole(const std::string& path, const std::string& text) {
+    const std::string temporary = path + ".tmp";
+    FILE* f = openFile(temporary);
+    bool ok = f && fwrite(text.data(), 1, text.size(), f) == text.size();
+    if (f) ok = fclose(f) == 0 && ok;
+    return ok && replaceFile(temporary, path);
+}
+
+// ------------------------------------------------------------------ saving to settings.txt
+// Started without the launcher, each change is written into the settings.txt the game read at start (or
+// would have: port_settings_file_path), as the lines settings.txt would need to start the game with it.
+// The values are the launcher's (launcherValue) put as SMS Launcher puts them in the environment
+// (sms-launcher src/port.js buildEnvironment), so a menu change and the launcher's setting give the
+// same line. A line's value "" means the variable's lines go (an exclusive size of Desktop).
+std::vector<std::pair<std::string, std::string>> s_lines;  // SMS_* variable, value: what this change writes
+
+void fileLine(const char* env, const std::string& value) {
+    for (auto& line : s_lines)
+        if (line.first == env) {
+            line.second = value;
+            return;
+        }
+    s_lines.emplace_back(env, value);
+}
+
+// The options whose launcher value is settings.txt's as it is: strings without their quotes, true and
+// false as on and off.
+struct FileKey {
+    const char* id;
+    const char* env;
+};
+const FileKey kFileKeys[] = {
+    {"resolution", "SMS_GX_SCALE"}, {"msaa", "SMS_MSAA"}, {"fxaa", "SMS_FXAA"}, {"anisotropic", "SMS_ANISO"},
+    {"sharpen", "SMS_SHARPEN"}, {"presentFilter", "SMS_PRESENT_FILTER"}, {"fsrMode", "SMS_FSR_MODE"},
+    {"textures", "SMS_TEXTURE_PACKS"}, {"shaderWarmup", "SMS_GX_SHADER_WARMUP"}, {"heatHaze", "SMS_HEAT_HAZE"},
+    {"widescreen", "SMS_WIDESCREEN"}, {"aspect", "SMS_ASPECT"}, {"colorSpace", "SMS_COLOR_SPACE"},
+    {"gameGamma", "SMS_GAME_GAMMA"}, {"displayGamma", "SMS_DISPLAY_GAMMA"}, {"frameRate", "SMS_FRAME_RATE"},
+    {"preciseTimer", "SMS_PRECISE_TIMER"}, {"vsync", "SMS_VSYNC"}, {"overlay", "SMS_OVERLAY"}, {"hdr", "SMS_HDR"},
+    {"hdrPaperWhite", "SMS_HDR_PAPER_WHITE"}, {"hdrPeak", "SMS_HDR_PEAK"}, {"hdrContrast", "SMS_HDR_CONTRAST"},
+    {"hdrSaturation", "SMS_HDR_SATURATION"}, {"hdrHighlights", "SMS_HDR_HIGHLIGHTS"},
+    {"buttonPrompts", "SMS_BUTTON_PROMPTS"}, {"promptPad", "SMS_BUTTON_PROMPT_PAD"}, {"skipMovies", "SMS_SKIP_MOVIES"},
+    {"volume", "SMS_VOLUME"}, {"musicVolume", "SMS_MUSIC_VOLUME"}, {"sfxVolume", "SMS_SFX_VOLUME"},
+    {"softTrigger", "SMS_SOFT_TRIGGER"}, {"stickDeadzone", "SMS_STICK_DEADZONE"}, {"fluddTrigger", "SMS_FLUDD_TRIGGER"},
+    {"invertCameraX", "SMS_CAMERA_INVERT_X"}, {"invertCameraY", "SMS_CAMERA_INVERT_Y"},
+    {"invertFluddAimY", "SMS_FLUDD_AIM_INVERT_Y"}, {"freeCamera", "SMS_FREE_CAMERA"}, {"cstickOrbit", "SMS_CSTICK_ORBIT"},
+    {"cameraSpeed", "SMS_CAMERA_SPEED"}, {"mouseCamera", "SMS_MOUSE_CAMERA"}, {"closeCameraMouse", "SMS_CLOSE_CAMERA_MOUSE"},
+    {"mouseSensitivity", "SMS_MOUSE_SENSITIVITY"}, {"rawMouse", "SMS_MOUSE_RAW"},
+};
+// Off and On, which the launcher does not save: as off and on.
+const FileKey kFileSwitches[] = {
+    {"autoSave", "SMS_AUTO_SAVE"}, {"cardPrompts", "SMS_CARD_PROMPTS"}, {"instantSaves", "SMS_INSTANT_SAVES"},
+};
+// Options settings.txt has no line for: the preset's own settings are saved one by one, and the others
+// are only the launcher's.
+const char* const kNoLine[] = {"graphicsPreset", "mpCollision", "hdrCalibration"};
+
+// The option `id`'s value now, as its text; "" when it is not on this machine.
+std::string shownNow(const char* id) {
+    const PortSetting* s = findById(id);
+    if (!s || (s->available && !s->available())) return "";
+    return s->valueName(s->get());
+}
+
+// What settings.txt's fullscreen is with the type in force: exclusive, or on (borderless).
+const char* fullscreenOn(bool exclusive) { return exclusive ? "exclusive" : "on"; }
+
+void recordForFile(const PortSetting* s, int index, const char* text) {
+    const char* id = s->id;
+    if (listed(kNoLine, sizeof kNoLine / sizeof *kNoLine, id)) {
+        port_log("[settings] %s has no settings.txt line; not saved\n", id);
+        return;
+    }
+    char out[64];
+    int n = 0;
+    for (const FileKey& k : kFileSwitches)
+        if (!strcmp(k.id, id)) {
+            if (strcmp(text, "On") && strcmp(text, "Off")) break;
+            fileLine(k.env, !strcmp(text, "On") ? "on" : "off");
+            return;
+        }
+    if (!strcmp(id, "resolution") && !strcmp(text, "Auto")) {  // the scale follows the window
+        fileLine("SMS_GX_SCALE", "auto");
+        return;
+    }
+    if (!strcmp(id, "character")) {
+        const char* character = port_character_id(index);
+        if (character && *character) fileLine("SMS_CHARACTER", character);
+        else port_log("[settings] character: \"%s\" has no id; not saved\n", text);
+        return;
+    }
+    if (!strcmp(id, "display")) {  // 0 is the primary monitor
+        snprintf(out, sizeof out, "%d", index);
+        fileLine("SMS_DISPLAY", out);
+        return;
+    }
+    if (!strcmp(id, "fullscreen")) {  // on goes to the type in force
+        fileLine("SMS_FULLSCREEN", !strcmp(text, "On") ? fullscreenOn(shownNow("fullscreenMode") == "Exclusive") : "off");
+        return;
+    }
+    const std::string value = launcherValue(s, index, text);
+    if (value.empty()) {
+        port_log("[settings] %s: \"%s\" is not one of settings.txt's values; not saved\n", id, text);
+        return;
+    }
+    const std::string word = value[0] == '"' ? value.substr(1, value.size() - 2) : value;
+    if (!strcmp(id, "brightness")) {  // percent; settings.txt's is the gamma, 1.00 unchanged
+        snprintf(out, sizeof out, "%.2f", atoi(word.c_str()) / 100.0);
+        fileLine("SMS_GAMMA", out);
+    } else if (!strcmp(id, "rumbleStrength")) {  // the launcher's 50 is the console's, the game's 100; 0 is off
+        n = atoi(word.c_str());
+        snprintf(out, sizeof out, "%d", n * 2);
+        fileLine("SMS_RUMBLE", n ? "on" : "off");
+        fileLine("SMS_RUMBLE_STRENGTH", out);
+    } else if (!strcmp(id, "hudEdges")) {
+        fileLine("SMS_WIDESCREEN_HUD", word == "true" ? "edges" : "centre");
+    } else if (!strcmp(id, "textureLoading")) {  // per stage, all at once, while playing
+        fileLine("SMS_TEXTURE_PACK_PRELOAD", word == "all" ? "all" : word == "play" ? "0" : "1");
+    } else if (!strcmp(id, "exclusiveResolution")) {  // desktop: no size
+        fileLine("SMS_FULLSCREEN_MODE", word == "desktop" ? "" : word);
+    } else if (!strcmp(id, "fullscreenMode")) {  // and a fullscreen that is on goes to it
+        fileLine("SMS_FULLSCREEN_TYPE", word);
+        if (shownNow("fullscreen") == "On") fileLine("SMS_FULLSCREEN", fullscreenOn(word == "exclusive"));
+    } else {
+        for (const FileKey& k : kFileKeys)
+            if (!strcmp(k.id, id)) {
+                fileLine(k.env, word == "true" ? "on" : word == "false" ? "off" : word);
+                return;
+            }
+        port_log("[settings] %s has no settings.txt line; not saved\n", id);
+    }
+}
+
+// The variable a settings.txt line sets (its SMS_* name, or the one its name stands for); "" for a
+// comment, a blank line or a name that is neither. As platform/port_runtime.cpp load_settings reads it.
+std::string lineVariable(const std::string& line) {
+    size_t p = line.find_first_not_of(" \t");
+    if (p == std::string::npos || line[p] == '#' || line[p] == '\r' || line[p] == '\n') return "";
+    const size_t eq = line.find('=', p);
+    if (eq == std::string::npos) return "";
+    size_t end = eq;
+    while (end > p && (line[end - 1] == ' ' || line[end - 1] == '\t')) end--;
+    const std::string key = line.substr(p, end - p);
+    if (key.compare(0, 4, "SMS_") == 0) return key;
+    const char *name, *env;
+    for (int i = 0; port_settings_file_key(i, &name, &env); i++)
+        if (key == name) return env;
+    return "";
+}
+
+// settings.txt's name for a variable: its own where it has one, else the variable's.
+std::string lineName(const std::string& env) {
+    const char *name, *env2;
+    for (int i = 0; port_settings_file_key(i, &name, &env2); i++)
+        if (env == env2) return name;
+    return env;
+}
+
+// `text` with the lines in s_lines: each in place of the first line for its variable, the others for it
+// gone, or added at the end; every other line as it was.
+std::string rewrite(const std::string& text) {
+    const std::string eol = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    std::vector<bool> placed(s_lines.size());
+    std::string out;
+    for (size_t start = 0; start < text.size();) {
+        size_t end = text.find('\n', start);
+        end = end == std::string::npos ? text.size() : end + 1;
+        const std::string line = text.substr(start, end - start);
+        start = end;
+        const std::string env = lineVariable(line);
+        size_t i = 0;
+        while (i < s_lines.size() && s_lines[i].first != env) i++;
+        if (env.empty() || i == s_lines.size()) {
+            out += line;
+            continue;
+        }
+        if (placed[i]) continue;
+        placed[i] = true;
+        if (!s_lines[i].second.empty()) out += lineName(env) + " = " + s_lines[i].second + eol;
+    }
+    for (size_t i = 0; i < s_lines.size(); i++) {
+        if (placed[i] || s_lines[i].second.empty()) continue;
+        if (!out.empty() && out[out.size() - 1] != '\n') out += eol;
+        out += lineName(s_lines[i].first) + " = " + s_lines[i].second + eol;
+    }
+    return out;
+}
+
+void saveToFile() {
+    if (s_lines.empty()) return;
+    const std::string path = port_settings_file_path();
+    std::string text;
+    bool ok = !path.empty();
+    errno = 0;
+    if (FILE* f = ok ? openFile(path, "rb") : nullptr) {
+        char buffer[4096];
+        size_t n;
+        while ((n = fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
+        ok = !ferror(f);
+        fclose(f);
+    } else if (errno != ENOENT) {
+        ok = false;  // there but unreadable: not replaced by the new lines alone
+    }
+    ok = ok && writeWhole(path, rewrite(text));
+    s_lines.clear();
+    static bool told;
+    if (!ok && !told) {
+        told = true;
+        port_log("[settings] could not save the menu's changes to %s\n", path.empty() ? "settings.txt" : path.c_str());
+    }
+}
+
 void save() {
+    if (!forLauncher()) {
+        saveToFile();
+        return;
+    }
     const char* path = getenv("SMS_SETTINGS_SAVE");
-    if (!path || !*path || s_saved.empty()) return;
+    if (s_saved.empty()) return;
     std::string text = "{\n  \"settings\": {";
     for (size_t i = 0; i < s_saved.size(); i++)
         text += (i ? ",\n    \"" : "\n    \"") + s_saved[i].first + "\": " + s_saved[i].second;
     text += "\n  }\n}\n";
-    const std::string temporary = std::string(path) + ".tmp";
-    FILE* f = openFile(temporary);
-    bool ok = f && fwrite(text.data(), 1, text.size(), f) == text.size();
-    if (f) ok = fclose(f) == 0 && ok;
-    ok = ok && replaceFile(temporary, path);
+    const bool ok = writeWhole(path, text);
     static bool told;
     if (!ok && !told) {
         told = true;

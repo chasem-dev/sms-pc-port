@@ -906,6 +906,35 @@ static const struct {
 	{ "rumble_strength", "SMS_RUMBLE_STRENGTH" },     // percent
 };
 
+// The settings.txt load_settings read, or the one it would have read (SMS_SETTINGS, else settings.txt in
+// the working directory), as a full path: the settings menu writes its changes there (port_settings.cpp).
+static std::string s_settingsPath;
+
+static void remember_settings_path(const char* path)
+{
+#ifdef _WIN32
+	char full[MAX_PATH * 4];
+	s_settingsPath = _fullpath(full, path, sizeof full) ? full : path;
+#else
+	char cwd[4096];
+	if (path[0] != '/' && getcwd(cwd, sizeof cwd))
+		s_settingsPath = std::string(cwd) + "/" + path;
+	else
+		s_settingsPath = path;
+#endif
+}
+
+extern "C" const char* port_settings_file_path(void) { return s_settingsPath.c_str(); }
+
+extern "C" int port_settings_file_key(int index, const char** name, const char** env)
+{
+	if (index < 0 || index >= (int)(sizeof kSettings / sizeof kSettings[0]))
+		return 0;
+	*name = kSettings[index].name;
+	*env  = kSettings[index].env;
+	return 1;
+}
+
 static void load_settings()
 {
 	const char* path = getenv("SMS_SETTINGS");
@@ -916,8 +945,11 @@ static void load_settings()
 		if (!f) {
 			path = "../../settings.txt"; // running from build/<os>-<arch>/
 			f    = fopen(path, "r");
+			if (!f)
+				path = "settings.txt"; // none yet: the menu makes it here
 		}
 	}
+	remember_settings_path(path);
 	if (!f)
 		return;
 	char line[1024];

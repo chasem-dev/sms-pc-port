@@ -5,10 +5,9 @@
 // runs, for the settings menu the game draws in its pause menu
 // (src/settings_menu.cpp). They are the options of the same names in the
 // launcher and settings.txt (SMS_GX_SCALE, SMS_MSAA, SMS_VOLUME, ...): a change
-// here takes effect at once (or when `deferred` says) and lasts until the game
-// closes; what the game starts with is still the launcher's or settings.txt's.
-// Started by SMS Launcher, the menu's changes are saved for it to keep
-// (port_settings_set), so the next game starts with them.
+// here takes effect at once (or when `deferred` says) and is saved
+// (port_settings_set), so the next game starts with it: for SMS Launcher to
+// keep when it started the game, else in settings.txt.
 //
 // Every module that owns an option describes it with a PortSetting and returns
 // its table from a function (gx_port_settings, port_pad_settings,
@@ -72,11 +71,20 @@ const char* port_settings_page_name(int page);
 int port_settings_page_available(int page);   // 1 when the page has at least one option to show
 int port_settings_count(int page);
 const PortSetting* port_settings_option(int page, int index);
-// Sets an option to a value (as its set()), and when that is done, keeps the change for the launcher:
-// SMS Launcher names a file in SMS_SETTINGS_SAVE, where the changes the menu made are written in the
-// launcher's own values, for it to keep when the game closes. Without it the changes last until the
-// game closes. The value names are what is saved, so a name the launcher does not know is not.
+// Sets an option to a value (as its set()), and when that is done, saves the change. SMS Launcher
+// names a file in SMS_SETTINGS_SAVE, where the changes the menu made are written in the launcher's own
+// values, for it to keep when the game closes. Without it each change is written into settings.txt
+// (port_settings_file_path): the line for its variable is replaced (by its settings.txt name or its
+// SMS_* one; later lines for it go) or one is added, and comments and other lines stay as they were.
+// The value names are what is saved, so a name the launcher or settings.txt does not know is not, and
+// options settings.txt has no line for (the graphics preset, player collision, HDR calibration) are not.
 int port_settings_set(const PortSetting* option, int value);
+
+// settings.txt (platform/port_runtime.cpp): the file read at start, or the one that would have been
+// (SMS_SETTINGS, else settings.txt in the working directory), as a full path; "" before it was looked
+// for. And its names: the index-th name and the environment variable it stands for, 0 past the last.
+const char* port_settings_file_path(void);
+int port_settings_file_key(int index, const char** name, const char** env);
 
 // The picture as it is now, as "2560 x 2112 with 4x MSAA", for the menu's footer.
 void port_gfx_describe(char* out, int size);
