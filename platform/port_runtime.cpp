@@ -838,7 +838,7 @@ static const struct {
 	{ "native_mods", "SMS_NATIVE_MODS" },                   // native mods in mods/ (docs/MODDING.md), on by default
 	{ "native_mods_disabled", "SMS_NATIVE_MODS_DISABLED" }, // ids of native mods to leave out
 	{ "language", "SMS_LANGUAGE" }, // en (default), or any pack in mods/languages/<code>
-	{ "resolution", "SMS_GX_SCALE" },
+	{ "resolution", "SMS_GX_SCALE" },   // a scale, or auto (follows the window)
 	{ "anisotropic", "SMS_ANISO" }, // 0, 2, 4, 8 or 16
 	{ "window_scale", "SMS_WINDOW_SCALE" },
 	{ "vsync", "SMS_VSYNC" },                     // on, off or adaptive

@@ -1,4 +1,4 @@
-Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA (or in its place in Delfino Plaza): a picture made like EXIT AREA's, kept outside TPauseMenu2 (Eclipse's code reads its fields); picking it opens the quit prompt over the menu
+Reason: port: OPTIONS and QUIT GAME in the pause menu (src/pause_item_art.cpp, src/pause_quit.cpp), after EXIT AREA (or in its place in Delfino Plaza): pictures made like EXIT AREA's, kept outside TPauseMenu2 (Eclipse's code reads its fields); OPTIONS opens the settings menu and QUIT GAME the quit prompt over the menu
 --- a/src/GC2D/PauseMenu2.cpp
 +++ b/src/GC2D/PauseMenu2.cpp
 @@ -23,6 +23,7 @@
@@ -9,47 +9,57 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  #include <MarioUtil/RumbleMgr.hpp>
  #include <MSound/MSound.hpp>
  #include <System/Application.hpp>
-@@ -38,6 +39,7 @@
+@@ -38,6 +39,8 @@
  extern JPAEmitterManager* gpEmitterManager4D2;
  
  #ifdef TARGET_PC
++#include "port_pause_item_art.h"
 +#include "port_pause_quit.h"
  #include "port_pause_tracker.h"
  #include "port_savestate.h"
  #include "port_savestate_menu.h"
-@@ -223,6 +225,130 @@
+@@ -184,6 +187,160 @@
  	menu->mSelectionConfirmed = true;
  	menu->setDrawEnd();
  }
 +
-+// Port: QUIT GAME (src/pause_quit.cpp), an item after the menu's own: after
-+// EXIT AREA, or after SAVE where there is none (Delfino Plaza), in EXIT
-+// AREA's place. It is a picture as theirs are, made from EXIT AREA's (tx_3's
-+// PIC1 in pause_1.blo) with its own lettering. The menu's fields stay where
-+// retail has them (Eclipse's code reads and sets them, mNumItems among them),
-+// so it is kept here, as item mNumItems.
-+static J2DPicture* sQuitItem;
-+static JUTRect sQuitBounds;
++// Port: OPTIONS and QUIT GAME (src/pause_item_art.cpp), items after the
++// menu's own: after EXIT AREA, or after SAVE where there is none (Delfino
++// Plaza), from EXIT AREA's place. They are pictures as theirs are, made from
++// EXIT AREA's (tx_3's PIC1 in pause_1.blo) with their own lettering. The
++// menu's fields stay where retail has them (Eclipse's code reads and sets
++// them, mNumItems among them), so they are kept here, as items mNumItems on.
++struct PauseExtraItem {
++	PauseItemArtKind kind;
++	J2DPicture* item;
++	JUTRect bounds;
++};
++static PauseExtraItem sExtra[PAUSE_ITEM_ART_COUNT];
++static s32 sExtraCount;
 +static s32 sMenuPaneY; // t_0's y in the layout, before the moves in load()
 +
-+static inline bool PauseIsQuitItem(const TPauseMenu2* menu, s32 i)
++// The extra item that item `i` is, or null for one of the game's own.
++static inline PauseExtraItem* PauseExtra(const TPauseMenu2* menu, s32 i)
 +{
-+	return sQuitItem && i == menu->mNumItems;
++	const s32 k = i - menu->mNumItems;
++	return k >= 0 && k < sExtraCount ? &sExtra[k] : nullptr;
 +}
 +
 +static inline s32 PauseItemCount(const TPauseMenu2* menu)
 +{
-+	return menu->mNumItems + (sQuitItem ? 1 : 0);
++	return menu->mNumItems + sExtraCount;
 +}
 +
 +static inline J2DPicture* PauseItem(TPauseMenu2* menu, s32 i)
 +{
-+	return PauseIsQuitItem(menu, i) ? sQuitItem : menu->mMenuItems[i];
++	PauseExtraItem* extra = PauseExtra(menu, i);
++	return extra ? extra->item : menu->mMenuItems[i];
 +}
 +
 +static inline JUTRect& PauseItemBounds(TPauseMenu2* menu, s32 i)
 +{
-+	return PauseIsQuitItem(menu, i) ? sQuitBounds : menu->mOrigItemBounds[i];
++	PauseExtraItem* extra = PauseExtra(menu, i);
++	return extra ? extra->bounds : menu->mOrigItemBounds[i];
 +}
 +
 +static u32 PauseBE32(const u8* p)
@@ -57,17 +67,21 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
 +	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
 +}
 +
-+// The menu gets the item when there is a picture for it.
-+static void PauseQuitItemMake(TPauseMenu2* menu, J2DPicture* exitArea)
++// The picture of item `kind`, as EXIT AREA's is; null when there is no word
++// for it.
++static J2DPicture* PauseExtraItemPicture(TPauseMenu2* menu, J2DPicture* exitArea, PauseItemArtKind kind, u32 tag,
++                                         const char* name)
 +{
-+	sQuitItem             = nullptr;
-+	s32 artWidth          = 0;
-+	const ResTIMG* art    = PauseQuitArt(&artWidth);
-+	const u8* blo         = (const u8*)JKRGetResource("/game_6/scrn/pause_1.blo");
++	s32 artWidth       = 0;
++	const ResTIMG* art = PauseItemArt(kind, &artWidth);
++	const u8* blo      = (const u8*)JKRGetResource("/game_6/scrn/pause_1.blo");
 +	if (!art || !exitArea || !exitArea->getTexture(0)) {
-+		OSReport("[pause] QUIT GAME left out: %s\n", !art ? "no picture" : !exitArea ? "no EXIT AREA item" : "EXIT AREA has no picture");
-+		return;
++		OSReport("[pause] %s left out: %s\n", name, !art ? "no picture" : !exitArea ? "no EXIT AREA item" : "EXIT AREA has no picture");
++		return nullptr;
 +	}
++	// as wide as its lettering, at EXIT AREA's scale; placed in loadAfter()
++	const JUTRect& bounds = exitArea->getBounds();
++	const s32 w           = artWidth * bounds.getWidth() / exitArea->getTexture(0)->getWidth();
 +	// tx_3's PIC1 (the layout is big-endian, as J2DScreen reads it)
 +	const u32 size = blo && memcmp(blo, "SCRNblo1", 8) == 0 ? PauseBE32(blo + 8) : 0;
 +	for (u32 at = 0x20; at + 16 <= size;) {
@@ -79,63 +93,80 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
 +			J2DPicture* item = new J2DPicture(menu->mMenuPane, &stream, true);
 +			item->hide();
 +			if (!item->getTexture(0))
-+				return;
++				return nullptr;
 +			item->changeTexture(art, 0);
-+			item->setUserInfo('tx_4');
-+			// as wide as its lettering, at EXIT AREA's scale; placed in loadAfter()
-+			const JUTRect& bounds = exitArea->getBounds();
-+			const s32 w           = artWidth * bounds.getWidth() / exitArea->getTexture(0)->getWidth();
++			item->setUserInfo(tag);
 +			item->setBounds(JUTRect(0, 0, w, bounds.getHeight()));
 +			// it turns about its own middle (the layout's base position was
 +			// worked out for EXIT AREA's size)
 +			item->setBasePosition(item->mBasePosition);
-+			sQuitItem = item;
-+			return;
++			return item;
 +		}
 +		at += n;
 +	}
 +	// a layout without EXIT AREA's (a mod's own, such as Super Mario Eclipse's): a picture of its
 +	// own on the menu, turned as EXIT AREA is
-+	J2DPicture* item = new J2DPicture('tx_4', JUTRect(0, 0, 1, 1), art, nullptr);
++	J2DPicture* item = new J2DPicture(tag, JUTRect(0, 0, 1, 1), art, nullptr);
 +	if (!item->getTexture(0)) {
-+		OSReport("[pause] QUIT GAME left out: its picture could not be made\n");
-+		return;
++		OSReport("[pause] %s left out: its picture could not be made\n", name);
++		return nullptr;
 +	}
 +	item->hide();
 +	menu->mMenuPane->getPaneTree()->appendChild(item->getPaneTree());
-+	const JUTRect& bounds = exitArea->getBounds();
-+	const s32 w           = artWidth * bounds.getWidth() / exitArea->getTexture(0)->getWidth();
 +	item->setBounds(JUTRect(0, 0, w, bounds.getHeight()));
 +	item->mRotAxis   = exitArea->mRotAxis;
 +	item->mRotation  = exitArea->mRotation;
 +	item->mCullMode  = exitArea->mCullMode;
 +	item->setBasePosition(exitArea->mBasePosition);
-+	OSReport("[pause] QUIT GAME made beside the menu's own layout (no EXIT AREA picture in it)\n");
-+	sQuitItem = item;
++	OSReport("[pause] %s made beside the menu's own layout (no EXIT AREA picture in it)\n", name);
++	return item;
++}
++
++// The menu gets each item there is a picture for: OPTIONS, then QUIT GAME.
++static void PauseExtraItemsMake(TPauseMenu2* menu, J2DPicture* exitArea)
++{
++	static const PauseItemArtKind kKinds[PAUSE_ITEM_ART_COUNT] = { PAUSE_ITEM_OPTIONS, PAUSE_ITEM_QUIT_GAME };
++	static const u32 kTags[PAUSE_ITEM_ART_COUNT]               = { 'tx_5', 'tx_4' };
++	static const char* const kNames[PAUSE_ITEM_ART_COUNT]      = { "OPTIONS", "QUIT GAME" };
++	sExtraCount = 0;
++	for (s32 k = 0; k < PAUSE_ITEM_ART_COUNT; k++) {
++		J2DPicture* item = PauseExtraItemPicture(menu, exitArea, kKinds[k], kTags[k], kNames[k]);
++		if (!item)
++			continue;
++		sExtra[sExtraCount].kind = kKinds[k];
++		sExtra[sExtraCount].item = item;
++		sExtraCount++;
++	}
 +}
 +
 +// The items lean 12 degrees, their centres on a slant down and to the right.
-+// QUIT GAME goes on under the others: in EXIT AREA's place without it, else
-+// a fourth row, the rows a little closer (36 apart, not 40 and 39) to keep
-+// it clear of the stage name under them; and where the menu comes down 30 for
-+// a stage with no episode name (load(), and Eclipse's own), only 15.
-+static void PauseQuitItemLayout(TPauseMenu2* menu)
++// The extra items go on under the others: from EXIT AREA's place without it.
++// Four rows are a little closer (36 apart, not 40 and 39) and five closer
++// still (28, the words' outlines just clear), and five go up 8, to keep them
++// clear of the stage name under them; and where the menu comes down 30 for a
++// stage with no episode name (load(), and Eclipse's own), it comes down only
++// 15 for four rows and not at all for five.
++static void PauseExtraItemsLayout(TPauseMenu2* menu)
 +{
-+	if (!sQuitItem)
++	if (!sExtraCount)
 +		return;
 +	const JUTRect& first = menu->mMenuItems[0]->getBounds();
 +	const JUTRect& third = menu->mMenuItems[2]->getBounds();
 +	const f32 x0 = (first.x1 + first.x2) * 0.5f, y0 = (first.y1 + first.y2) * 0.5f;
 +	const f32 slant = ((third.x1 + third.x2) * 0.5f - x0) / ((third.y1 + third.y2) * 0.5f - y0);
-+	const bool closer = menu->mNumItems == 3;
-+	const f32 pitch   = closer ? 36.0f : ((third.y1 + third.y2) * 0.5f - y0) / 2;
++	const s32 rows    = PauseItemCount(menu);
++	const bool closer = rows > 3;
++	const f32 pitch   = rows > 4 ? 28.0f : closer ? 36.0f : ((third.y1 + third.y2) * 0.5f - y0) / 2;
 +	if (closer) {
++		const s32 most = rows > 4 ? 0 : 15;
 +		const s32 down = menu->mMenuPane->getBounds().y1 - sMenuPaneY;
-+		if (down > 15)
-+			menu->mMenuPane->add(0, 15 - down);
++		if (down > most)
++			menu->mMenuPane->add(0, most - down);
++		if (rows > 4)
++			menu->mMenuPane->add(0, -8);
 +	}
-+	for (s32 i = 1; i < PauseItemCount(menu); i++) {
-+		if (!closer && !PauseIsQuitItem(menu, i))
++	for (s32 i = 1; i < rows; i++) {
++		if (!closer && !PauseExtra(menu, i))
 +			continue; // the game's own rows stay where they are
 +		J2DPicture* item = PauseItem(menu, i);
 +		const JUTRect& r = item->getBounds();
@@ -148,44 +179,44 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  #endif
  
  // rogue includes needed for matching sinit & bss
-@@ -361,6 +487,11 @@
+@@ -321,6 +478,11 @@
  
  	mBackground = mScreen->search('mask');
  	mMenuPane   = mScreen->search('t_0');
 +#ifdef TARGET_PC
-+	// QUIT GAME, made from EXIT AREA (above)
++	// OPTIONS and QUIT GAME, made from EXIT AREA (above)
 +	sMenuPaneY = mMenuPane->getBounds().y1;
-+	PauseQuitItemMake(this, (J2DPicture*)mScreen->search('tx_3'));
++	PauseExtraItemsMake(this, (J2DPicture*)mScreen->search('tx_3'));
 +#endif
  
  	for (s32 i = 0; i < 5; i++) {
  		mPauseLetters[i] = PauseSearchPicture(mScreen, 'pa00' + i);
-@@ -369,7 +500,12 @@
+@@ -329,7 +491,12 @@
  	for (s32 i = 0; i < 3; i++) {
  		mMenuItems[i] = (J2DPicture*)mScreen->search('tx_1' + i);
  
 +#ifdef TARGET_PC
-+		// with QUIT GAME in EXIT AREA's place they stay where they are
-+		if (mNumItems == 2 && !sQuitItem) {
++		// with an extra item in EXIT AREA's place they stay where they are
++		if (mNumItems == 2 && !sExtraCount) {
 +#else
  		if (mNumItems == 2) {
 +#endif
  			mMenuItems[i]->add(
  			    0, VERSION_SELECT(GMSJ01(14), GMSP01(20), GMSE01(20)));
  		}
-@@ -484,8 +620,9 @@
+@@ -457,8 +624,9 @@
  
  	mItemColor = PauseMenuItem(mMenuItems, 0)->getWhite();
  
 -	for (s32 i = 0; i < mNumItems; i++) {
 -		mOrigItemBounds[i] = PauseMenuItem(mMenuItems, i)->getBounds();
-+	PauseQuitItemLayout(this);
++	PauseExtraItemsLayout(this);
 +	for (s32 i = 0; i < PauseItemCount(this); i++) {
 +		PauseItemBounds(this, i) = PauseItem(this, i)->getBounds();
  	}
  
  	for (s32 i = 0; i < 5; i++) {
-@@ -540,20 +677,20 @@
+@@ -513,20 +681,20 @@
  
  	// Animate in menu items.
  	if (mFadeAnim >= 30.0f) {
@@ -212,7 +243,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  
  				// TODO: This looks a bit fake...
  				f32 alphaF = 26.0f * (mFadeAnim - 30.0f);
-@@ -561,7 +698,7 @@
+@@ -534,7 +702,7 @@
  				if ((s32)alphaF > 0xFF) {
  					alpha = 0xFF;
  				}
@@ -221,7 +252,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  
  				// The first item gets some extra "bounce".
  				if (i == 0) {
-@@ -573,7 +710,7 @@
+@@ -546,7 +714,7 @@
  				s32 hy = 1.5f * (mFadeAnim - 45.0f);
  				rect.reform(hx, hy, -hx, -hy);
  
@@ -230,7 +261,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  			} else if (mFadeAnim >= 46.0f) {
  				// Fade in animation complete; set state to open.
  				if (mState != MENU_OPEN) {
-@@ -598,7 +735,7 @@
+@@ -571,7 +739,7 @@
  	// Delete emitter and reset selected item back to its original size.
  	if (mFadeAnim == 0.0f && mEmitter != 0) {
  		gpEmitterManager4D2->forceDeleteEmitter(mEmitter);
@@ -239,7 +270,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  	}
  
  	if (mFadeAnim <= 10.0f) {
-@@ -630,12 +767,12 @@
+@@ -603,12 +771,12 @@
  		}
  
  		// ... and now shrink the menu items in the same manner.
@@ -255,20 +286,24 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  		}
  
  		// Rotate menu clockwise.
-@@ -680,6 +817,12 @@
+@@ -649,6 +817,16 @@
  		s32 curSelectedItem = mSelectedItem;
  		if (mGamePad->checkFrameMeaning(0x21)) {
  			// Confirm currently selected item.
-+			if (PauseIsQuitItem(this, curSelectedItem)) {
-+				// QUIT GAME: the quit prompt, over the menu, which stays open
++			if (PauseExtra(this, curSelectedItem)) {
++				// OPTIONS: the settings menu; QUIT GAME: the quit prompt; each
++				// over the menu, which stays open
 +				SMSGetMSound()->startSoundSystemSE(MSD_SE_SY_DECIDE, 0,
 +				                                   nullptr, 0);
-+				PauseQuitRequest();
++				if (PauseExtra(this, curSelectedItem)->kind == PAUSE_ITEM_OPTIONS)
++					SettingsMenuOpen();
++				else
++					PauseQuitRequest();
 +			} else
  			switch (curSelectedItem) {
  			case 0:
  				mSelectionConfirmed = true;
-@@ -714,22 +857,22 @@
+@@ -683,22 +861,22 @@
  			setDrawEnd();
  		} else if (mGamePad->checkFrameMeaning(0x4)) {
  			// Select the next item.
@@ -298,7 +333,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  
  				mBounceAnim = 0.0f; // reset animation
  
-@@ -741,9 +884,9 @@
+@@ -710,9 +888,9 @@
  			}
  		} else if (mGamePad->checkFrameMeaning(0x2)) {
  			// Select the previous item.
@@ -310,7 +345,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  				                    : curSelectedItem - 1;
  			} else {
  				mSelectedItem = 0;
-@@ -753,10 +896,10 @@
+@@ -722,10 +900,10 @@
  				SMSGetMSound()->startSoundSystemSE(MSD_SE_SY_CURSOR,
  				                                   0, nullptr, 0);
  
@@ -325,7 +360,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  
  				mBounceAnim = 0.0f;
  
-@@ -767,14 +910,14 @@
+@@ -736,14 +914,14 @@
  			}
  		}
  
@@ -343,7 +378,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  
  			JGeometry::TVec3<f32> pos(
  			    itemBounds.x1 + 0.5f * itemBounds.getWidth(),
-@@ -791,18 +934,18 @@
+@@ -760,18 +938,18 @@
  			s32 hw = mBounceAnim;
  			s32 hh = 0.5f * mBounceAnim;
  			animItemBounds.reform(-hw, -hh, hw, hh);
@@ -366,7 +401,7 @@ Reason: port: QUIT GAME in the pause menu (src/pause_quit.cpp), after EXIT AREA 
  		} else {
  			// Loop animation.
  			mBounceAnim = -0.5f;
-@@ -904,9 +1047,9 @@
+@@ -873,9 +1051,9 @@
  	PauseMenuItem(mMenuItems, 0)->mWhite   = mItemColor;
  	PauseMenuItem(mMenuItems, 0)->mVisible = false;
  

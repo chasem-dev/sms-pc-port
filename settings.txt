@@ -42,6 +42,8 @@ frame_rate = 60
 # native_mods_disabled =
 
 # Internal resolution: 1 is the GameCube's 640x528, 2 twice that, and so on.
+# auto renders as wide as the picture is on screen, and follows the window
+# when it changes size (not with FSR 1 or NIS, whose mode sets it).
 # resolution = 1
 # Anisotropic filtering: keeps textures sharp at glancing angles. 0 (off), 2,
 # 4, 8 or 16, up to what the GPU supports.
