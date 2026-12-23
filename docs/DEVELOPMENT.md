@@ -206,6 +206,7 @@ Each file in `decomp-patches/` starts with a `Reason:` line; they are applied in
 | `bounds-07` | The event watcher's `*4LiveActor` commands set or read `TLiveActor` fields only on real `TLiveActor`s: Super Mario Eclipse's Red Lily switch script names map statics, and the live-flag write past them hit the next object's model pointer. |
 | `bounds-08` | The IIR cutoff command reads `CUTOFF_TO_IIR_TABLE` with a u8, and a sound effect's under-water filter ramps out to row 128, one past the table: the console's next bytes (`s_key_table`, as big-endian s16 pairs) instead of the host's (a filter 29 dB down on the 64-bit build). |
 | `bounds-09` | The file select's Score screen shows its total's real digits and 99 from 100 Delfino Plaza Shines: retail's tens digit `(shines - 100) / 10` indexes past the ten digit textures from 200 Shines (Super Mario Eclipse crashed opening the screen from 210), and exactly 100 plaza Shines read one past them too. |
+| `zzzzzzzzzzz-card-01` | Memory card options ([card_options.cpp](../platform/card/card_options.cpp)): with `card_prompts` off, `TCardLoad` and `TCardSave` make the game's file without asking and go on without "File created."; with `instant_saves` on, `TCardSave` shows Saved as soon as the card is written instead of after a fixed 300 frames. `TCardSave` also asks extensions (`savePrompt`, `PORT_SAVE_PROMPT_CARD_SAVE`) before every Save? prompt, so auto save takes the pause menu's Save and the ending's. |
 | `perf-01` | The wipe that opens and closes the map (`Hx_Test5`) copied the frame in 64x64 cells, about 80 EFB copies a frame, each a render-pass switch and a write-back on the PC; it copies all its cells at once and draws each cell's fan from its part of that copy, the same picture (at 4:3, within a level of rounding; in widescreen the cells no longer round their stretched edges one by one). |
 | `uninit-01..03`, `uninit-05..06` | Retail reads of uninitialised values made deterministic: the stack light objects' direction, the logo wipe's pen vector z, the plaza tightrope colour, the split Phantamanta's heading, the position of the Sirena hotel's rumble (a heap array). |
 
@@ -286,6 +287,8 @@ The everyday options are in the [README](../README.md#options); this is the full
 | `SMS_ARCH=32\|64` | which build `build.sh` and `run.sh` use (see [BUILD.md](../BUILD.md)) |
 | `SMS_DISC_IMAGE`, `SMS_DISC_ROOT` | game source (image file, or extracted `files/` folder); either, or a disc argument, overrides files bundled into the executable |
 | `SMS_SAVE_DIR` | memory card directory |
+| `SMS_CARD_PROMPTS=0\|1` | `card_prompts`: ask before making the save file and say "File created." (on by default) |
+| `SMS_INSTANT_SAVES=0\|1` | `instant_saves`: Saved as soon as the card is written, without the game's fixed wait (off by default) |
 | `SMS_SAVE_STATE_DIR` | save state directory (default: `savestates` beside the memory card directory; [SAVE-STATES.md](SAVE-STATES.md)) |
 | `SMS_HEADLESS=1` / `--headless` | no window (offscreen EGL; Linux only) |
 | `SMS_BINDINGS` | key bindings file (default `./bindings.txt`, then `../../bindings.txt` when started from `build/<os>-<arch>/`) |

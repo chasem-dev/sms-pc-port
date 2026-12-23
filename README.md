@@ -140,6 +140,7 @@ Optional mods, such as HD texture packs, go in [`mods/`](mods/README.md); `pytho
 Native mods, programs and Lua scripts that hook into the game, draw over it and add settings to its Mods menu (F1), go there too; they are made with the [mod SDK](https://github.com/chasem-dev/sms-mod-sdk), and [sms-mod-templates](https://github.com/chasem-dev/sms-mod-templates) has templates and example mods to start from.
 
 Saves go to a memory card in slot A, kept as files in `~/.local/share/sms-port/card-a` on Linux and macOS (`$XDG_DATA_HOME/sms-port/card-a` if that is set) and in `%APPDATA%\sms-port\card-a` on Windows.
+Three options on the settings menu's Gameplay page (and in settings.txt) set how saving goes: Auto Save (`auto_save`) saves by itself where the game would ask Save?, with a turning Shine at the bottom left ([auto save](ext/autosave/README.md)); Memory Card Prompts (`card_prompts`) off makes the save file without asking; Instant Saves (`instant_saves`) shows Saved as soon as the save is written.
 Every other switch (debugging, tracing, graphics) is listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#environment-variables).
 
 ## Frame rate

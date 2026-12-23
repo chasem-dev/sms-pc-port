@@ -1,0 +1,120 @@
+Reason: port: memory card options: card_prompts off makes the save file without asking and goes on without "File created."; instant_saves shows Saved as soon as the card is written; and an extension (auto save) may save in place of every Save? prompt
+--- a/src/GC2D/CardLoad.cpp
++++ b/src/GC2D/CardLoad.cpp
+@@ -1,6 +1,7 @@
+ #include <GC2D/CardLoad.hpp>
+ #ifdef TARGET_PC
+ #include "port_ext.h"
++#include "port_card_options.h"
+ #endif
+ #include <stdio.h>
+ #include <JSystem/JKernel/JKRFileLoader.hpp>
+@@ -2534,6 +2535,14 @@
+ 	} break;
+ 
+ 	case PROGRESS_UNKE: {
++#ifdef TARGET_PC
++		// Port: the card is a host folder, so the file is made without asking.
++		if (!port_card_prompts() && gpCardManager->getLastStatus() == CARD_RESULT_READY) {
++			gpCardManager->createFile();
++			unk1C = PROGRESS_UNKF;
++			break;
++		}
++#endif
+ 		int rc = gpCardManager->getLastStatus();
+ 		if (rc == CARD_RESULT_READY) {
+ 			s8 c = waitForChoice(PROGRESS_UNKF, PROGRESS_UNK10, 0);
+@@ -2550,6 +2559,18 @@
+ 	} break;
+ 
+ 	case PROGRESS_UNKF: {
++#ifdef TARGET_PC
++		// Port: straight on to the file select once made, without "File created."
++		if (!port_card_prompts() && gpCardManager->getLastStatus() == CARD_RESULT_BUSY) {
++			gpCardManager->probe();
++			break;
++		}
++		if (!port_card_prompts() && gpCardManager->getLastStatus() == CARD_RESULT_READY) {
++			gpCardManager->getBookmarkInfos(unk40);
++			unk1C = PROGRESS_UNK2;
++			break;
++		}
++#endif
+ 		int rc = gpCardManager->getLastStatus();
+ 		if (rc != CARD_RESULT_BUSY) {
+ 			if (rc == CARD_RESULT_READY) {
+--- a/src/GC2D/CardSave.cpp
++++ b/src/GC2D/CardSave.cpp
+@@ -28,6 +28,7 @@
+ #include <sms_modhook.h>
+ #ifdef TARGET_PC
+ #include "port_ext.h"
++#include "port_card_options.h"
+ #endif
+ #endif
+ 
+@@ -1786,6 +1787,13 @@
+ 				unk144->changeTexture(unk1C[score % 10]->getTexInfo(), 0);
+ 			}
+ 
++#ifdef TARGET_PC
++			// Port: an extension may save in place of the Save? prompt (auto save).
++			if (port_ext_save_prompt(PORT_SAVE_PROMPT_CARD_SAVE)) {
++				unk310 = PROGRESS_UNK1;
++				break;
++			}
++#endif
+ 			switch (unk308) {
+ 			case 0:
+ 				unk310 = PROGRESS_UNK15;
+@@ -1932,6 +1940,14 @@
+ 		break;
+ 
+ 	case PROGRESS_UNKE:
++#ifdef TARGET_PC
++		// Port: the card is a host folder, so the file is made without asking.
++		if (!port_card_prompts() && gpCardManager->getLastStatus() == CARD_RESULT_READY) {
++			gpCardManager->createFile();
++			unk310 = PROGRESS_UNKF;
++			break;
++		}
++#endif
+ 		if (unk10 == 0)
+ 			gpCardManager->probe();
+ 
+@@ -1947,6 +1963,18 @@
+ 		break;
+ 
+ 	case PROGRESS_UNKF: {
++#ifdef TARGET_PC
++		// Port: on to the save once made, without "File created."
++		if (!port_card_prompts() && gpCardManager->getLastStatus() == CARD_RESULT_BUSY) {
++			gpCardManager->probe();
++			break;
++		}
++		if (!port_card_prompts() && gpCardManager->getLastStatus() == CARD_RESULT_READY) {
++			gpCardManager->getBookmarkInfos(&unk278[0]);
++			unk310 = PROGRESS_UNK2;
++			break;
++		}
++#endif
+ 		s32 status = gpCardManager->getLastStatus();
+ 		if (status != CARD_RESULT_BUSY) {
+ 			if (status == CARD_RESULT_READY) {
+@@ -2080,6 +2108,16 @@
+ 				if (r != -1 && unk2DE != 0)
+ 					unk310 = PROGRESS_UNK19;
+ 
++#ifdef TARGET_PC
++				// Port: the write is done, so Saved shows now and the box closes
++				// next, without retail's fixed 300-frame hold.
++				if (port_instant_saves()) {
++					if (unk2E0 < 0xC8)
++						unk2E0 = 0xC8;
++					else if (unk2E0 > 0xC8 && unk2E0 <= 0x12C)
++						unk2E0 = 0x12D;
++				}
++#endif
+ 				if (unk2E0 > 0x12C) {
+ 					if (unk2DD != 0) {
+ 						endWaitForChoice();

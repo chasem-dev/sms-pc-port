@@ -65,6 +65,8 @@ const PortSetting* port_runtime_settings(int* count);
 const PortSetting* port_hud_settings(int* count);      // the HUD page (port_hud_settings.cpp)
 const PortSetting* mp_port_settings(int* count);       // the multiplayer host's (ext/multiplayer/sync/mp_settings.cpp)
 const PortSetting* port_character_settings(int* count); // the character (platform/misc/port_character.cpp)
+const PortSetting* port_card_settings(int* count);      // the memory card (platform/card/card_options.cpp)
+const PortSetting* autosave_port_settings(int* count);  // auto save (ext/autosave/game/autosave_game.cpp)
 
 // The menu's view (platform/port_settings.cpp): the pages in order, and on each the available
 // options in `order`.

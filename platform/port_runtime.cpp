@@ -864,6 +864,8 @@ static const struct {
 	{ "pause_tracker", "SMS_PAUSE_TRACKER" }, // the pause menu's Shine and blue coin tracker, on by default
 	{ "special_shines", "SMS_SPECIAL_SHINES" }, // custom levels' special Shines on the HUD as one is got, on by default
 	{ "auto_save", "SMS_AUTO_SAVE" },   // save by itself after Shines and blue coins, no prompt (ext/autosave), off by default
+	{ "card_prompts", "SMS_CARD_PROMPTS" }, // ask before making the save file, say "File created." (on by default)
+	{ "instant_saves", "SMS_INSTANT_SAVES" }, // Saved as soon as the card is written, no fixed wait (off by default)
 	{ "radar", "SMS_RADAR" },           // the radar: the stage around Mario with its Shines and blue coins, off by default
 	{ "radar_zoom", "SMS_RADAR_ZOOM" }, // world units from the radar's centre to its edge (2500, 25 m)
 	{ "radar_size", "SMS_RADAR_SIZE" }, // the radar's size, percent

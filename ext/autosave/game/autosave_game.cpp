@@ -1,6 +1,7 @@
 // Auto save (ext/autosave/README.md): with SMS_AUTO_SAVE=1 (auto_save = on)
 // the game saves by itself where it would ask the player to save: after a
-// Shine, a blue coin, a nozzle's box opened for good and Yoshi hatched. A
+// Shine, a blue coin, a nozzle's box opened for good and Yoshi hatched, and
+// for the pause menu's Save and the ending's Save? prompt. A
 // Shine turns at the bottom left of the window while it saves (sms_gx's
 // GXPC_AutoSaveIndicator), then stops and says Saved, to the save sound of
 // the game's own prompt.
@@ -15,6 +16,7 @@
 // auto saving of its own (BetterSunshineEngine's Save Prompts setting), so
 // with BetterSunshineEngine loaded this leaves every prompt to it.
 #include "port_ext.h"
+#include "port_settings.h"
 
 #include <JSystem/JSupport/JSUMemoryOutputStream.hpp>
 #include <MSound/MSound.hpp>
@@ -160,7 +162,7 @@ int advance()
 
 int savePrompt(int kind)
 {
-	if (kind != 1 && (kind < 3 || kind > 6))
+	if (kind != 1 && (kind < 3 || kind > 6) && kind != PORT_SAVE_PROMPT_CARD_SAVE)
 		return 0; // a game over's: Continue or quit
 	if (!enabled() || !gpCardManager)
 		return 0;
@@ -212,4 +214,34 @@ struct Register {
 	}
 } s_register;
 
+int offOnCount()
+{
+	return 2;
+}
+const char* offOnName(int i)
+{
+	return i ? "On" : "Off";
+}
+int autoSaveGet()
+{
+	return enabled() ? 1 : 0;
+}
+int autoSaveSet(int v)
+{
+	s_on = v != 0;
+	return 1;
+}
+
+const PortSetting kSettings[] = {
+	{"autoSave", PORT_SETTINGS_PAGE_GAMEPLAY, 22, "Auto Save",
+	 "Saves by itself where the game would ask to save, and the game goes on.", 0, nullptr, offOnCount,
+	 offOnName, autoSaveGet, autoSaveSet},
+};
+
 } // namespace
+
+extern "C" const PortSetting* autosave_port_settings(int* count)
+{
+	*count = (int)(sizeof kSettings / sizeof kSettings[0]);
+	return kSettings;
+}
