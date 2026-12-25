@@ -1,5 +1,5 @@
 // DualSense FLUDD trigger (ext/dualsense/README.md): tells platform/pad when
-// R2 is FLUDD's trigger, so that it can make a DualSense's R2 harder to pull
+// R2 is FLUDD's trigger, so that it can give a DualSense's R2 a two-stage pull
 // then (SMS_FLUDD_TRIGGER), and let it go otherwise.
 //
 // That is while Mario has FLUDD and his stage is being played: a tick of it

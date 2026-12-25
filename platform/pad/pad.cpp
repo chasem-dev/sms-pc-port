@@ -14,6 +14,7 @@
 #include "port_savestate.h"
 #include "port_character.h"
 #include "gc_adapter.h"
+#include "gx/include/sms_gx/fludd_trigger.h"
 #include "port_setting_list.h"
 #include "port_settings.h"
 #include "port_hud_settings.h"
@@ -214,10 +215,9 @@ int g_softTrigger = 95 * 255 / 100;
 // own (ClampRegion's minStick and minSubstick, 15 of a stick's 100), so the game plays as on hardware.
 const int kClampDeadzone = 15;
 int g_stickDeadzone = kClampDeadzone;
-// DualSense FLUDD trigger (SMS_FLUDD_TRIGGER, percent, 0 or unset off): on a DualSense, R2 gets
-// harder to pull along its travel while it is FLUDD's trigger (Mario has FLUDD, his stage runs, the
-// window has focus and R is bound to R2), up to this share of the controller's strongest resistance
-// at the end. Only the force on the trigger: what R2 reads, and so the game, is the same.
+// DualSense FLUDD trigger (SMS_FLUDD_TRIGGER, percent, 0 or unset off): R2 has a
+// distinct resistance while it is FLUDD's trigger. Pushing through it counts
+// as the GameCube trigger's digital click (the thresholds are in fludd_trigger.h).
 int g_fluddTrigger;
 
 struct KeyName {
@@ -412,18 +412,18 @@ bool g_focused = true, g_backgroundInput;
 u16 g_rumbleStrength = 0xFFFF;
 bool g_motor; // controller 1's motor, as the game last set it
 
-// The DualSense FLUDD trigger (g_fluddTrigger): its strength at the end of R2's travel, 1 to 8,
-// while R2 is FLUDD's trigger, and 0 (no resistance) otherwise. The GX layer sends it to the
-// controller in use when it changes, if that is a DualSense.
-void update_fludd_trigger(bool blocked)
+// The DualSense FLUDD trigger (g_fluddTrigger): the strength of the wall, 1 to 8,
+// while R2 is FLUDD's trigger, and 0 (no resistance) otherwise. Returns the SDL
+// instance id of the controller with the active effect, or -1 without one.
+int update_fludd_trigger(bool blocked)
 {
 	if (!sms_gx_fludd_trigger)
-		return;
+		return -1;
 	bool r2 = false;
 	for (int i = 0; i < g_npbind[C_R]; i++)
 		r2 = r2 || g_pbind[C_R][i] == PAD_SRC_RT;
 	const bool on = g_fluddTrigger && port_fludd_trigger_ready && g_focused && !blocked && r2;
-	sms_gx_fludd_trigger(on ? std::max(1, (g_fluddTrigger * 8 + 50) / 100) : 0);
+	return sms_gx_fludd_trigger(on ? std::max(1, (g_fluddTrigger * 8 + 50) / 100) : 0);
 }
 
 // Sends the motor's state, off while another window has focus.
@@ -672,13 +672,23 @@ void on_event(const union SDL_Event* ev)
 }
 
 // How far a trigger is pressed, 0..255.
-int trigger(int source) { return g_axis[source == PAD_SRC_LT ? 4 : 5] > 0 ? g_axis[source == PAD_SRC_LT ? 4 : 5] * 255 / 32767 : 0; }
+int trigger(int source) { return sms_fludd_trigger::raw_pressure(g_axis[source == PAD_SRC_LT ? 4 : 5]); }
+
+// rtOverride is the combined R2 pressure with only the controller receiving
+// the adaptive effect calibrated. Other controls use the ordinary axis.
+int bound_trigger(int source, int rtOverride)
+{
+	return source == PAD_SRC_RT && rtOverride >= 0 ? rtOverride : trigger(source);
+}
 
 // Keys and controller buttons the game does not see, because the other half
 // of a port action's two-button binding is held (combo_masks).
 bool g_keyMasked[kKeyCodes], g_padMasked[PAD_SRC_COUNT];
 
-bool pad_down(int s) { return s == PAD_SRC_LT || s == PAD_SRC_RT ? trigger(s) >= 250 : g_cbtn[s]; }
+bool pad_down(int s, int rtOverride = -1)
+{
+	return s == PAD_SRC_LT || s == PAD_SRC_RT ? bound_trigger(s, rtOverride) >= 250 : g_cbtn[s];
+}
 // Pressed at all: a trigger part of the way counts.
 bool pad_touched(int s) { return s == PAD_SRC_LT || s == PAD_SRC_RT ? trigger(s) >= 26 : g_cbtn[s]; }
 
@@ -715,7 +725,7 @@ void combo_masks()
 // A control's bound keys or controller buttons (a trigger counts once it
 // clicks); a two-button binding needs both. The game's controls skip what
 // combo_masks hides.
-bool held(int c)
+bool held(int c, int rtOverride = -1)
 {
 	const bool game = !is_port_action(c);
 	for (int i = 0; i < g_nbind[c]; i++) {
@@ -725,22 +735,22 @@ bool held(int c)
 	}
 	for (int i = 0; i < g_npbind[c]; i++) {
 		const int a = combo_first(g_pbind[c][i]), b = combo_second(g_pbind[c][i]);
-		if (pad_down(a) && !(game && g_padMasked[a]) && (b < 0 || (pad_down(b) && !(game && g_padMasked[b]))))
+		if (pad_down(a, rtOverride) && !(game && g_padMasked[a]) && (b < 0 || (pad_down(b, rtOverride) && !(game && g_padMasked[b]))))
 			return true;
 	}
 	return false;
 }
 
 // L or R's analog pressure: its triggers' own travel, full for a key or button.
-int analog_trigger(int c)
+int analog_trigger(int c, int rtOverride = -1)
 {
 	int v = 0;
 	for (int i = 0; i < g_npbind[c]; i++) {
 		const int s = g_pbind[c][i];
 		if ((s == PAD_SRC_LT || s == PAD_SRC_RT) && !g_padMasked[s])
-			v = std::max(v, trigger(s));
+			v = std::max(v, bound_trigger(s, rtOverride));
 	}
-	return held(c) ? 255 : v;
+	return held(c, rtOverride) ? 255 : v;
 }
 
 // An SDL controller's axis, -32768..32767, as a GameCube stick reads: about -100..100 at the rim.
@@ -1171,7 +1181,7 @@ namespace {
 
 // Controller 1's or 2's status from the input state above: the keys and
 // controller buttons as bound, and a GameCube adapter port's report.
-void fill_status(PADStatus& s, bool haveGc, const GcAdapterInput& gc)
+void fill_status(PADStatus& s, bool haveGc, const GcAdapterInput& gc, int rtOverride)
 {
 	u16 b        = 0;
 	static const struct {
@@ -1189,7 +1199,9 @@ void fill_status(PADStatus& s, bool haveGc, const GcAdapterInput& gc)
 	// Triggers: analog from the bound triggers; a key or button is a full press
 	// (analog 255 plus the digital click).
 	int tl = analog_trigger(C_L);
-	int tr = analog_trigger(C_R);
+	// Substitute the calibrated R2 contribution before testing the digital
+	// click. Other bindings and synthetic soft presses retain their pressure.
+	int tr = analog_trigger(C_R, rtOverride);
 	if (held(C_LSOFT))
 		tl = std::max(tl, g_softTrigger);
 	if (held(C_RSOFT))
@@ -1894,7 +1906,20 @@ extern "C" u32 PADRead(PADStatus* status)
 		}
 	}
 	wasCharacter = characterKey;
-	update_fludd_trigger(blocked);
+	const int fluddPad = update_fludd_trigger(hotkeysBlocked);
+	const Ctl* fluddCtl = fluddPad >= 0 ? ctl_of(fluddPad, false) : nullptr;
+	int p1R2 = -1;
+	if (fluddCtl && feeds_p1(fluddPad)) {
+		// Preserve each controller's pressure, substituting only the active
+		// DualSense's R2 before merging it with other player-one controllers.
+		p1R2 = 0;
+		for (const Ctl& c : g_ctl)
+			if (c.used && feeds_p1(c.which))
+				p1R2 = std::max(p1R2, sms_fludd_trigger::controller_pressure(
+				    c.axis[5], c.which == fluddPad));
+	}
+	const int p2R2 = fluddCtl && fluddPad == g_p2
+	    ? sms_fludd_trigger::pressure(fluddCtl->axis[5]) : -1;
 	if (blocked)
 		return PAD_CHAN0_BIT;
 	// controller 1: the keyboard and every controller but the second player's,
@@ -1902,7 +1927,8 @@ extern "C" u32 PADRead(PADStatus* status)
 	// the second player's)
 	const bool p2On  = g_p2 != kNoCtl;
 	const int p1Port = feeds_p1(kGcFirst) ? 0 : feeds_p1(kGcSecond) ? 1 : -1;
-	fill_status(status[0], p1Port >= 0 && gcHave[p1Port], gc[p1Port >= 0 ? p1Port : 0]);
+	fill_status(status[0], p1Port >= 0 && gcHave[p1Port], gc[p1Port >= 0 ? p1Port : 0],
+	            p1R2);
 	if (p1Port >= 0 && start_spent(p1Port ? kGcSecond : kGcFirst))
 		status[0].button &= ~PAD_BUTTON_START;
 	if (g_injectStart > 0) {
@@ -1928,7 +1954,8 @@ extern "C" u32 PADRead(PADStatus* status)
 			memcpy(g_axis, c->axis, sizeof g_axis);
 		}
 		const int port = g_p2 == kGcFirst ? 0 : g_p2 == kGcSecond ? 1 : -1;
-		fill_status(status[1], port >= 0 && gcHave[port], port >= 0 ? gc[port] : gc[0]);
+		fill_status(status[1], port >= 0 && gcHave[port], port >= 0 ? gc[port] : gc[0],
+		            p2R2);
 		status[1].button &= ~PAD_BUTTON_START; // its Start leaves, or pauses through controller 1
 		status[1].err = PAD_ERR_NONE;
 		memcpy(g_key, key, sizeof key);
@@ -2204,7 +2231,7 @@ const PortSetting kPadSettings[] = {
 	  "50 is the console's rumble, more runs it more often. Some adapters are on or off.", 0, NULL, rumble_count,
 	  rumble_name, rumble_get, rumble_set },
 	{ "fluddTrigger", PORT_SETTINGS_PAGE_CONTROLS, 25, "DualSense FLUDD Trigger",
-	  "On a DualSense, R2 gets harder to pull as you press it, while Mario has FLUDD. Off by default.", 0,
+	  "Strength of the DualSense R2 resistance point for FLUDD. Off by default.", 0,
 	  NULL, fludd_trigger_count, fludd_trigger_name, fludd_trigger_get, fludd_trigger_set },
 	{ "invertCameraX", PORT_SETTINGS_PAGE_GAMEPLAY, 50, "Invert Camera X",
 	  "Flips the C-stick left and right. The mouse turns the view the way it moves.", 0, NULL, off_on_count, off_on_name, invert_x_get,
