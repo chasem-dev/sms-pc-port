@@ -31,7 +31,7 @@ struct Voice {
 	uint16_t done;             // 0x002 DSP sets when the voice has finished
 	uint16_t ratio;            // 0x004 Q12 resampling ratio (0x1000 = 1:1)
 	uint8_t volumeClass;       // 0x006 port tag, not the DSP's: PORT_DSPMIX_CLASS_* (written by TChannel::playLogicalChannel)
-	uint8_t pad007;            // 0x007
+	uint8_t height;            // 0x007 port tag: a sound effect's height above or below Mario, 0x80 | 1..127 (64 level), 0 none (decomp-patches zzz-audio-08)
 	uint16_t resetVpb;         // 0x008 set by playStart: (re)start decoding
 	uint16_t endReached;       // 0x00A DSP sets at the end of a one-shot wave
 	uint16_t pause;            // 0x00C useConstantSample (setPauseFlag)
@@ -43,7 +43,10 @@ struct Voice {
 	uint16_t amVolCurrent;     // 0x054
 	uint16_t amVolTarget;      // 0x056
 	uint16_t amEnabled;        // 0x058 useDolbyVolume
-	uint8_t pad05A[6];         // 0x05A
+	uint8_t distance;          // 0x05A port tag: a sound effect's distance from Mario, 1 + 40 * log2(1 + metres), 0 none (zzz-audio-08)
+	uint8_t occlusion;         // 0x05B port tag: how much a wall stands between it and Mario, 0 none to 255 (zzz-audio-08)
+	uint8_t width;             // 0x05C port tag: how wide it is (the sea, wind, a crowd), 0 a point to 255 all round (zzz-audio-08)
+	uint8_t pad05D[3];         // 0x05D
 	int16_t posFrac;           // 0x060
 	uint16_t pad062;           // 0x062
 	int16_t blockSamples;      // 0x064
@@ -146,6 +149,8 @@ struct ClassPercent {
 } gClassPercent[PORT_DSPMIX_CLASSES];
 
 struct Decoder {
+	float occLp;     // the occlusion's low pass (Surround Enhanced/Atmos): its last output
+	float occAmount; // and how much, eased toward the voice's occlusion byte
 	bool active;
 	bool ended;       // one-shot source ran out
 	int tail;         // samples pulled past the end (window flush)
@@ -172,6 +177,17 @@ struct State {
 	port_dspmix_aram_fn aram;
 	Decoder dec[64];
 	int32_t bus[kBuses][kMaxN];
+	// the surround output's other speakers (PORT_BED_*: centre, sides, backs, tops), past the front pair
+	int32_t bed[PORT_BED_COUNT][kMaxN];
+	bool bedWanted; // the output plays them (ai.cpp)
+	bool enhanced;  // and the Surround setting is Enhanced or Atmos: voices placed round the listener, reverb behind too
+	// Atmos (the Surround setting, with Windows' spatial sound): each placed voice kept apart, with its
+	// direction, for an object of its own (ai.cpp, spatial_win.cpp)
+	bool atmos;
+	int32_t obj[PORT_OBJECTS][kMaxN];
+	uint16_t objPos[PORT_OBJECTS]; // az << 8 | el (0 none), as port_audio_objects has it
+	uint8_t objDist[PORT_OBJECTS]; // its distance byte (Voice::distance)
+	uint64_t objOn;
 	port_dspmix_mram_fn mram;
 	uint32_t fxBuffer[4];
 	uint32_t fxLength[4];
@@ -538,6 +554,120 @@ void mix_slot(int32_t* bus, const int32_t* src, int n, int32_t cur, int32_t tgt,
 	}
 }
 
+// A direction's gains on the surround output's speakers (constant power): azimuth (radians, 0 ahead,
+// + right) between the two nearest ear-level speakers, and a part of it on the two nearest top ones by its
+// elevation (radians, + up). gains[0], [1]: front left, right; gains[2 + PORT_BED_*]: the others.
+// ai.cpp: Surround Enhanced and Atmos's strengths in percent (0 music spread, 1 walls, 2 Doppler, 3 room echo)
+extern "C" int port_surround_strength(int which) __attribute__((weak));
+static double strength(int which) { return port_surround_strength ? port_surround_strength(which) / 100.0 : (which == 0 ? 0.75 : 1.0); }
+
+// The Dynamic Range setting: a compressor over the whole output (every speaker and Atmos object, one gain),
+// so loud sounds come down and, with its make-up gain, quiet ones up. Its level is the subframe's power
+// over all of them (2.5 ms), eased in quickly (5 ms) and out slowly (250 ms); a peak never past full.
+struct DynamicRange {
+	float thresholdDb, ratio, makeupDb;
+};
+static const DynamicRange kDynamicRange[5] = {
+	{0, 1, 0},          // Maximum: the game's own
+	{-18, 1.5f, 2.0f},  // Wide
+	{-22, 2.0f, 4.0f},  // Medium
+	{-26, 3.0f, 7.0f},  // Narrow
+	{-30, 5.0f, 10.0f}, // Midnight
+};
+static float g_drLevelDb = -90.0f, g_drGain = 1.0f;
+static void compress(int n, int32_t master);
+
+// ai.cpp: the Dynamic Range setting (0 Maximum, the game's own; 1 Wide, 2 Medium, 3 Narrow, 4 Midnight) and
+// the Azimuth setting (degrees a sound at Mario's side is placed at, 30 to 90; 90 the game's)
+extern "C" int port_audio_dynamic_range(void) __attribute__((weak));
+extern "C" int port_audio_azimuth(void) __attribute__((weak));
+
+// A placed sound's direction with the Azimuth setting: the front half (to the sides) narrowed to `azimuth`
+// degrees each way, the back half stretched to meet behind
+static double azimuth_turn(double az)
+{
+	const int set = port_audio_azimuth ? port_audio_azimuth() : 90;
+	if (set >= 90 || set <= 0)
+		return az;
+	const double A = set * M_PI / 180.0, a = fabs(az), sgn = az < 0 ? -1.0 : 1.0;
+	return sgn * (a <= M_PI / 2 ? a * (A / (M_PI / 2)) : A + (a - M_PI / 2) * ((M_PI - A) / (M_PI / 2)));
+}
+
+// How enclosed the room round Mario is, 0 open air to 1 a cave (MSHandle, zzz-audio-08): the reverb's
+// send in Surround Enhanced/Atmos is scaled by it, softer in the open, more in caves and rooms
+static std::atomic<float> g_room{-1.0f};
+extern "C" void port_audio_set_room(float enclosed) { g_room.store(enclosed < 0 ? -1.0f : enclosed > 1 ? 1 : enclosed, std::memory_order_relaxed); }
+static double room_send()
+{
+	const float r = g_room.load(std::memory_order_relaxed);
+	const double k = r < 0 ? 0.0 : (0.7 + 0.6 * r) - 1.0; // unknown: as the game has it
+	const double s = 1.0 + k * strength(3);                // the Surround Room Echo setting
+	return s < 0.1 ? 0.1 : s;
+}
+
+// The music's gains (power kept) at the front, beside and behind you for a spread of `amount` (0 the
+// front only, 1 the Surround Music setting's 100, 2 its 200): its stereo pair carried to the sides and backs
+extern "C" void port_music_spread(double amount, double* front, double* side, double* rear)
+{
+	double a  = amount < 0 ? 0 : amount > 2 ? 2 : amount;
+	double sp = 0.30 * a, bp = 0.20 * a; // power beside and behind
+	if (sp + bp > 0.8) {
+		const double k = 0.8 / (sp + bp);
+		sp *= k, bp *= k;
+	}
+	*front = sqrt(1.0 - sp - bp), *side = sqrt(sp), *rear = sqrt(bp);
+}
+
+// A wide sound's gains: its place's spread over every speaker by `w` (0 a point, 1 all round), its
+// power kept
+static void widen(double* gains, double w)
+{
+	if (w <= 0.0)
+		return;
+	static const int ring[7] = {0, 1, 2 + PORT_BED_C, 2 + PORT_BED_SL, 2 + PORT_BED_SR, 2 + PORT_BED_BL, 2 + PORT_BED_BR};
+	double all[2 + PORT_BED_COUNT] = {0};
+	for (int i = 0; i < 7; i++)
+		all[ring[i]] = 1.0 / 7.0; // (power)
+	for (int i = 0; i < 2 + PORT_BED_COUNT; i++)
+		gains[i] = sqrt((1.0 - w) * gains[i] * gains[i] + w * all[i]);
+}
+
+void place(double az, double el, double* gains)
+{
+	for (int i = 0; i < 2 + PORT_BED_COUNT; i++)
+		gains[i] = 0.0;
+	const double d = M_PI / 180.0;
+	// the ear-level ring, round from ahead: centre, front right, side right, back right, back left, side
+	// left, front left (as 7.1 has them)
+	static const double ringAz[7] = {0, 30, 90, 150, 210, 270, 330};
+	static const int ringCh[7]    = {2 + PORT_BED_C, 1, 2 + PORT_BED_SR, 2 + PORT_BED_BR, 2 + PORT_BED_BL, 2 + PORT_BED_SL, 0};
+	static const double topAz[4]  = {45, 135, 225, 315};
+	static const int topCh[4]     = {2 + PORT_BED_TFR, 2 + PORT_BED_TBR, 2 + PORT_BED_TBL, 2 + PORT_BED_TFL};
+	double a = fmod(az / d, 360.0);
+	if (a < 0)
+		a += 360.0;
+	const double up = el > 0 ? sin(el) : 0.0, level = el > 0 ? cos(el) : 1.0;
+	for (int i = 0; i < 7; i++) {
+		const double a0 = ringAz[i], a1 = i + 1 < 7 ? ringAz[i + 1] : 360.0;
+		if (a >= a0 && a < a1) {
+			const double t = (a - a0) / (a1 - a0);
+			gains[ringCh[i]] += level * cos(t * M_PI / 2);
+			gains[ringCh[(i + 1) % 7]] += level * sin(t * M_PI / 2);
+			break;
+		}
+	}
+	if (up > 0.0) {
+		double b = a - 45.0;
+		if (b < 0)
+			b += 360.0;
+		const int i   = (int)(b / 90.0) % 4;
+		const double t = (b - i * 90.0) / 90.0;
+		gains[topCh[i]] += up * cos(t * M_PI / 2);
+		gains[topCh[(i + 1) % 4]] += up * sin(t * M_PI / 2);
+	}
+	(void)topAz;
+}
+
 void render_voice(int vi, int n)
 {
 	Voice& v   = g.voices[vi];
@@ -587,6 +717,28 @@ void render_voice(int vi, int n)
 	apply_filters(vi, v, d, reset, src, n);
 	apply_class_gain(v, src, n);
 	g.active++;
+	if (reset)
+		d.occLp = 0, d.occAmount = 0;
+	// Surround Enhanced/Atmos: a sound behind a wall heard dull and softer (its reverb not: rooms still
+	// carry it). dry: what goes straight to the speakers.
+	int32_t dryBuf[kMaxN];
+	const int32_t* dry = src;
+	if (g.enhanced && v.amEnabled && (v.height & 0x80) && ((v.occlusion && strength(1) > 0) || d.occAmount > 0.002f)) {
+		float want = (float)(v.occlusion / 255.0 * strength(1)); // the Surround Walls setting
+		want       = want > 1.0f ? 1.0f : want;
+		d.occAmount += (want - d.occAmount) * 0.12f; // eased over about 20 ms a step (no clicks)
+		const float o   = d.occAmount;
+		const float cut = 16000.0f * powf(0.06f, o); // 16 kHz open to about 1 kHz fully behind
+		const float a   = 1.0f - expf(-2.0f * (float)M_PI * cut / 32000.0f);
+		const float gain = 1.0f - 0.6f * o;
+		float y         = d.occLp;
+		for (int k = 0; k < n; k++) {
+			y += a * ((float)src[k] - y);
+			dryBuf[k] = (int32_t)(y * gain);
+		}
+		d.occLp = y;
+		dry     = dryBuf;
+	}
 
 	if (v.amEnabled) {
 		// Auto mixer (mix config 0xFFFF): volume ramp, sine-law pan, fx send.
@@ -599,16 +751,59 @@ void render_voice(int vi, int n)
 		// Normalising its high byte to 127 doubled the wet send (and made
 		// short footsteps leave an unusually prominent ringing tail).
 		double pan = (v.amPan >> 8) / 127.0, fx = v.amFx / 65536.0;
+		if (g.enhanced)
+			fx *= room_send();
 		double gl = cos(pan * M_PI / 2), gr = sin(pan * M_PI / 2);
+		// Surround (the option menu's): the low byte is the voice's place front (0) to back (127); the
+		// microcode splits it by a sine law between the front pair and the back pair (bus 8 left, bus 9
+		// right), as Dolphin's Zelda HLE reads it. In stereo and mono JAudio leaves it 0: all front.
+		const double back = (v.amPan & 0x7F) / 127.0, gf = cos(back * M_PI / 2), gb = sin(back * M_PI / 2);
 		int32_t lc = (int32_t)(cur * gl), lt = (int32_t)(tgt * gl);
 		int32_t rc = (int32_t)(cur * gr), rt = (int32_t)(tgt * gr);
-		mix_slot(g.bus[1], src, n, lc, lt, 15);
-		mix_slot(g.bus[2], src, n, rc, rt, 15);
+		if (g.enhanced && (v.height & 0x80)) {
+			// a sound effect whose place round Mario is known (surround): its own direction on the output's
+			// speakers. Pan gives left and right, the front/back byte ahead or behind, the height byte up.
+			const double x = pan * 2.0 - 1.0, y = cos(back * M_PI);
+			const double az = azimuth_turn(atan2(x, y)), el = (((int)(v.height & 0x7F)) - 64) / 63.0 * (M_PI / 2);
+			const double w = v.width / 255.0;
+			if (g.atmos && vi < PORT_OBJECTS && w < 0.35) { // its own object (a wide one stays spread): the whole voice, and where it is
+				mix_slot(g.obj[vi], dry, n, cur, tgt, 15);
+				g.objDist[vi] = v.distance;
+				double a = fmod(az / (2 * M_PI), 1.0);
+				if (a < 0)
+					a += 1.0;
+				const int ab = (int)(a * 256.0) & 0xFF, eb = 1 + (int)((el / M_PI + 0.5) * 254.0);
+				g.objPos[vi] = (uint16_t)(ab << 8 | (eb < 1 ? 1 : eb > 255 ? 255 : eb));
+				g.objOn |= 1ull << vi;
+				goto sent;
+			}
+			double gains[2 + PORT_BED_COUNT];
+			place(az, el, gains);
+			widen(gains, w);
+			mix_slot(g.bus[1], dry, n, (int32_t)(cur * gains[0]), (int32_t)(tgt * gains[0]), 15);
+			mix_slot(g.bus[2], dry, n, (int32_t)(cur * gains[1]), (int32_t)(tgt * gains[1]), 15);
+			for (int c = 0; c < PORT_BED_COUNT; c++)
+				if (gains[2 + c] > 0.001)
+					mix_slot(g.bed[c], dry, n, (int32_t)(cur * gains[2 + c]), (int32_t)(tgt * gains[2 + c]), 15);
+		} else {
+			if (gb > 0.0) {
+				mix_slot(g.bus[8], src, n, (int32_t)(lc * gb), (int32_t)(lt * gb), 15);
+				mix_slot(g.bus[9], src, n, (int32_t)(rc * gb), (int32_t)(rt * gb), 15);
+			}
+			mix_slot(g.bus[1], src, n, (int32_t)(lc * gf), (int32_t)(lt * gf), 15);
+			mix_slot(g.bus[2], src, n, (int32_t)(rc * gf), (int32_t)(rt * gf), 15);
+		}
+	sent:
 		mix_slot(g.bus[5], src, n, (int32_t)(lc * fx), (int32_t)(lt * fx), 15);
 		mix_slot(g.bus[6], src, n, (int32_t)(rc * fx), (int32_t)(rt * fx), 15);
 		v.amVolCurrent = (uint16_t)tgt;
 	} else {
 		bool released = true;
+		// Surround Enhanced and Atmos: the music beside and behind you too (Surround Music)
+		const bool music = g.enhanced && voice_class(v) == PORT_DSPMIX_CLASS_MUSIC && strength(0) > 0;
+		double mf = 1, ms = 0, mr = 0;
+		if (music)
+			port_music_spread(strength(0), &mf, &ms, &mr);
 		for (int s = 0; s < 6; s++) {
 			MixSlot& m  = v.slot[s];
 			int b       = bus_index(m.bus);
@@ -617,7 +812,13 @@ void render_voice(int vi, int n)
 				m.target = (uint16_t)tgt;
 				released = released && tgt == 0;
 			}
-			if (b)
+			if (b && music && (b == 1 || b == 2)) { // the music, spread round you (Surround Music)
+				const int bl = b == 1 ? PORT_BED_SL : PORT_BED_SR, bb = b == 1 ? PORT_BED_BL : PORT_BED_BR;
+				const int32_t c = (int16_t)m.current;
+				mix_slot(g.bus[b], src, n, (int32_t)(c * mf), (int32_t)(tgt * mf), g.slotShift);
+				mix_slot(g.bed[bl], src, n, (int32_t)(c * ms), (int32_t)(tgt * ms), g.slotShift);
+				mix_slot(g.bed[bb], src, n, (int32_t)(c * mr), (int32_t)(tgt * mr), g.slotShift);
+			} else if (b)
 				mix_slot(g.bus[b], src, n, (int16_t)m.current, tgt, g.slotShift);
 			m.current = (uint16_t)tgt;
 		}
@@ -700,6 +901,15 @@ void prepare_fx(int n)
 					if (b)
 						g.bus[b][k] += (window[k] * f.gainB) >> 15;
 				}
+				// with speakers behind, the room's reverb comes from behind too (and the sides)
+				if (g.enhanced)
+					for (int k = 0; k < n; k++) {
+						const int32_t wa = a == 1 || a == 2 ? (window[k] * f.gainA) >> 15 : 0;
+						const int32_t wb = b == 1 || b == 2 ? (window[k] * f.gainB) >> 15 : 0;
+						const int32_t l = (a == 1 ? wa : 0) + (b == 1 ? wb : 0), r = (a == 2 ? wa : 0) + (b == 2 ? wb : 0);
+						g.bed[PORT_BED_BL][k] += l * 7 / 10, g.bed[PORT_BED_BR][k] += r * 7 / 10;
+						g.bed[PORT_BED_SL][k] += l / 2, g.bed[PORT_BED_SR][k] += r / 2;
+					}
 			}
 		}
 		memcpy(g.bus[3 + i], window, sizeof(int32_t) * n);
@@ -722,6 +932,66 @@ void finish_fx(int n)
 			delay[(g.fxPos[i] + k) % len] = (int16_t)sat16(g.bus[3 + i][k]);
 		g.fxPos[i] = (g.fxPos[i] + n) % len;
 	}
+}
+
+
+static void compress(int n, int32_t master)
+{
+	int mode = port_audio_dynamic_range ? port_audio_dynamic_range() : 0;
+	mode     = mode < 0 ? 0 : mode > 4 ? 4 : mode;
+	if (mode == 0 && g_drGain == 1.0f)
+		return;
+	// the subframe's power and peak over everything heard, as the output has it (full is 1)
+	const double scale = (double)master / (double)(1 << g.masterShift) / 32768.0;
+	double power = 0, peak = 0;
+	auto look    = [&](const int32_t* b) {
+		for (int k = 0; k < n; k++) {
+			const double x = b[k] * scale;
+			power += x * x;
+			peak = fabs(x) > peak ? fabs(x) : peak;
+		}
+	};
+	look(g.bus[1]), look(g.bus[2]);
+	if (g.bedWanted) {
+		look(g.bus[7]), look(g.bus[8]), look(g.bus[9]);
+		for (int c = 0; c < PORT_BED_COUNT; c++)
+			look(g.bed[c]);
+	}
+	if (g.atmos)
+		for (int o = 0; o < PORT_OBJECTS; o++)
+			if (g.objOn & (1ull << o))
+				look(g.obj[o]);
+	float want = 1.0f;
+	if (mode > 0) {
+		const DynamicRange& d = kDynamicRange[mode];
+		const float level     = (float)(10.0 * log10(power / n + 1e-12));
+		const float dt        = n / 32000.0f;
+		const float k         = 1.0f - expf(-dt / (level > g_drLevelDb ? 0.005f : 0.25f));
+		g_drLevelDb += (level - g_drLevelDb) * k;
+		const float over = g_drLevelDb - d.thresholdDb;
+		const float cut  = over > 0 ? over * (1.0f - 1.0f / d.ratio) : 0.0f;
+		want             = powf(10.0f, (d.makeupDb - cut) / 20.0f);
+	}
+	if (mode > 0 && peak * want > 0.98) // no peak past full
+		want = (float)(0.98 / peak);
+	const float from = g_drGain, to = want;
+	g_drGain         = want;
+	if (fabsf(from - 1.0f) < 1e-4f && fabsf(to - 1.0f) < 1e-4f)
+		return;
+	auto apply = [&](int32_t* b) {
+		for (int k = 0; k < n; k++)
+			b[k] = (int32_t)(b[k] * (from + (to - from) * (k + 1) / n));
+	};
+	apply(g.bus[1]), apply(g.bus[2]);
+	if (g.bedWanted) {
+		apply(g.bus[7]), apply(g.bus[8]), apply(g.bus[9]);
+		for (int c = 0; c < PORT_BED_COUNT; c++)
+			apply(g.bed[c]);
+	}
+	if (g.atmos)
+		for (int o = 0; o < PORT_OBJECTS; o++)
+			if (g.objOn & (1ull << o))
+				apply(g.obj[o]);
 }
 
 } // namespace
@@ -778,12 +1048,34 @@ extern "C" int port_dspmix_class_percent(int cls)
 
 extern "C" int port_dspmix_class_gain(int cls) { return (int)((int64_t)port_dspmix_class_percent(cls) * kUnityGain / 100); }
 
+// ai.cpp: the other speakers of each subframe (PORT_BED_COUNT a sample), by where its front left went
+// (NULL: silent); and whether the output plays them
+extern "C" void port_audio_bed(const int16_t* outA, const int16_t* bed, int n) __attribute__((weak));
+extern "C" int port_audio_bed_wanted(void) __attribute__((weak));
+extern "C" int port_surround_enhanced(void) __attribute__((weak)); // the Surround setting (ai.cpp)
+// ai.cpp: the Atmos setting's voices of a subframe (n samples each, `on` the ones there), and whether wanted
+extern "C" void port_audio_objects(const int16_t* outA, const int16_t* samples, const uint16_t* pos, const uint8_t* dist, uint64_t on, int n)
+    __attribute__((weak));
+extern "C" int port_audio_objects_wanted(void) __attribute__((weak));
+
 extern "C" void port_dspmix_render(int16_t* outA, int16_t* outB, int n, uint16_t master)
 {
 	if (n > kMaxN)
 		n = kMaxN;
 	for (int b = 0; b < kBuses; b++)
 		memset(g.bus[b], 0, sizeof(int32_t) * n);
+	for (int b = 0; b < PORT_BED_COUNT; b++)
+		memset(g.bed[b], 0, sizeof(int32_t) * n);
+	g.bedWanted = port_audio_bed_wanted && port_audio_bed_wanted();
+	g.enhanced  = g.bedWanted && (!port_surround_enhanced || port_surround_enhanced());
+	g.atmos     = g.enhanced && port_audio_objects && port_audio_objects_wanted && port_audio_objects_wanted();
+	if (g.atmos) {
+		for (int o = 0; o < PORT_OBJECTS; o++)
+			if (g.objOn & (1ull << o))
+				memset(g.obj[o], 0, sizeof(int32_t) * n);
+		g.objOn = 0;
+		memset(g.objPos, 0, sizeof g.objPos);
+	}
 	g.active = 0;
 	begin_class_gains();
 	prepare_fx(n);
@@ -816,9 +1108,36 @@ extern "C" void port_dspmix_render(int16_t* outA, int16_t* outB, int n, uint16_t
 		        g.traceTick, g.active, en, stop, silent);
 	}
 	finish_fx(n);
+	compress(n, master);
 	for (int k = 0; k < n; k++) {
 		outA[k] = (int16_t)sat16((int32_t)(((int64_t)g.bus[1][k] * master) >> g.masterShift));
 		outB[k] = (int16_t)sat16((int32_t)(((int64_t)g.bus[2][k] * master) >> g.masterShift));
+	}
+	// The other speakers (surround): the bed the placed voices and the reverb went to, and the back pair the
+	// game's own mix sends (bus 8 left; 9 and 0x0CA0, bus 7, right). The GameCube matrixed its back pair
+	// into its stereo pair for a Pro Logic II receiver; here they go to the output's speakers (ai.cpp), or
+	// are folded into the front on a stereo one.
+	if (port_audio_bed) {
+		int16_t bed[PORT_BED_COUNT * kMaxN];
+		bool any = false;
+		for (int k = 0; k < n; k++) {
+			g.bed[PORT_BED_BL][k] += g.bus[8][k];
+			g.bed[PORT_BED_BR][k] += g.bus[9][k] + g.bus[7][k];
+			for (int c = 0; c < PORT_BED_COUNT; c++) {
+				const int16_t v       = (int16_t)sat16((int32_t)(((int64_t)g.bed[c][k] * master) >> g.masterShift));
+				bed[k * PORT_BED_COUNT + c] = v;
+				any = any || v;
+			}
+		}
+		port_audio_bed(outA, any ? bed : NULL, n); // (kept with this subframe's front output)
+	}
+	if (g.atmos) { // each placed voice, apart (none this subframe: an empty set, so its block has none)
+		static int16_t objs[PORT_OBJECTS * kMaxN];
+		for (int o = 0; o < PORT_OBJECTS; o++)
+			if (g.objOn & (1ull << o))
+				for (int k = 0; k < n; k++)
+					objs[o * n + k] = (int16_t)sat16((int32_t)(((int64_t)g.obj[o][k] * master) >> g.masterShift));
+		port_audio_objects(outA, objs, g.objPos, g.objDist, g.objOn, n);
 	}
 }
 
