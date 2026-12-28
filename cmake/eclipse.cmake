@@ -201,7 +201,7 @@ ExternalProject_Add(sms_eclipse_build
 # it loads it, and BetterSunshineEngine's start threads and allocate from the
 # game's heaps.
 ExternalProject_Add_Step(sms_eclipse_build rename_new
-  COMMAND ${SMS_OBJCOPY} --redefine-syms=${CMAKE_BINARY_DIR}/game_new_syms.txt ${_eclipse_lib}
+  COMMAND "${SMS_OBJCOPY}" --redefine-syms=${CMAKE_BINARY_DIR}/game_new_syms.txt ${_eclipse_lib}
   DEPENDEES build)
 
 # Functions the mods call out of line that the decomp only has inline, and
