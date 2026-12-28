@@ -2457,7 +2457,14 @@ void flushBatch() {
     }
     for (uint32_t i = 0; i < nind && i < 4; i++) used |= 1u << ((g.bp[BP_RAS1_IREF] >> (6 * i)) & 7);
     for (int m = 0; m < 8; m++) {
-        if (!(used & (1u << m))) continue;
+        if (!(used & (1u << m))) {
+            // The Vulkan adapter prepares the whole sampler array. Copy
+            // passes can leave an EFB attachment on an unused unit, causing
+            // transitions between sampling and attachment use on every draw.
+            glcBindTexture(m, 0);
+            glcBindSampler(m, 0);
+            continue;
+        }
         GxTimer tt(&s_texSeconds);
         bindTextureMap(m, &texW[m], &texH[m]);
     }
@@ -3234,10 +3241,20 @@ struct PeekSnap {
     bool fetching = false;
     std::atomic<int> ready{0};
     const uint8_t* fetched = nullptr;
+    int x = 0, y = 0, w = 0, h = 0;  // the pixels actually read
+    int minX = 0, minY = 0, maxX = 0, maxY = 0;  // this group's requested pixels
 };
 static PeekSnap s_peek[2][kPeekGroups][2];  // [frame parity][group][colour, depth]
 static uint32_t s_peekDrawGen = ~0u, s_peekFrame = ~0u, s_peekIssued = 0;
 static int s_peekGroup = -1;
+
+static bool peekRegions() {
+    static const bool on = [] {
+        const char* e = getenv("SMS_GX_PEEK_REGIONS");
+        return !(e && !strcmp(e, "0"));  // 0 keeps full snapshots for comparisons
+    }();
+    return on;
+}
 
 // A snapshot the GL thread mapped (prefetchPeeks): its mapping, once ready.
 static void takeFetchedPeek(PeekSnap& p) {
@@ -3254,11 +3271,11 @@ static void takeFetchedPeek(PeekSnap& p) {
 // for the GPU there instead of the game at its next peek.
 static void prefetchPeeks() {
     const uint32_t frame = s_frameNo - 1;
-    const GLsizeiptr bytes = GLsizeiptr(s_efbW) * EFB_H * 4;
     for (int gi = 0; gi < kPeekGroups; gi++)
         for (int t = 0; t < 2; t++) {
             PeekSnap& p = s_peek[frame & 1][gi][t];
             if (!p.pbo || p.frame != frame || p.map || p.fetching) continue;
+            const GLsizeiptr bytes = GLsizeiptr(p.w) * p.h * 4;
             p.fetching = true;
             p.ready.store(0);
             PeekSnap* ps = &p;
@@ -3299,7 +3316,7 @@ static uint32_t peekSync(int x, int y, bool depth) {
 // the whole picture into blocks on Intel's Windows driver (HD 530, 21.20).
 static GLuint s_peekFbo, s_peekColor, s_peekDepth;
 
-static GLuint peekSource(bool depth) {
+static GLuint peekSource(bool depth, int x0, int y0, int x1, int y1) {
     const GLbitfield bits = depth ? GL_DEPTH_BUFFER_BIT : GL_COLOR_BUFFER_BIT;
     if (!s_peekFbo) {
         glGenRenderbuffers(1, &s_peekColor);
@@ -3315,10 +3332,10 @@ static GLuint peekSource(bool depth) {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_peekDepth);
     }
     glDisable(GL_SCISSOR_TEST);
-    const GLuint src = efbReadFbo(0, 0, INT32_MAX, INT32_MAX, bits);
+    const GLuint src = efbReadFbo(scaled(x0), scaled(y0), scaled(x1), scaled(y1), bits);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, src);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_peekFbo);
-    glBlitFramebuffer(0, 0, scaled(s_efbW), scaled(EFB_H), 0, 0, s_efbW, EFB_H, bits, GL_NEAREST);
+    glBlitFramebuffer(scaled(x0), scaled(y0), scaled(x1), scaled(y1), x0, y0, x1, y1, bits, GL_NEAREST);
     return s_peekFbo;
 }
 
@@ -3370,12 +3387,31 @@ static uint32_t peekRaw(int x, int y, bool depth) {
         s_peekIssued = 0;
     }
     if (s_peekGroup >= kPeekGroups) return peekSync(x, y, depth);
-    const GLsizeiptr bytes = GLsizeiptr(s_efbW) * EFB_H * 4;
     int cur = s_frameNo & 1, t = depth ? 1 : 0;
+    PeekSnap& prev = s_peek[cur ^ 1][s_peekGroup][t];
     if (!(s_peekIssued & (1u << t))) {
         s_peekIssued |= 1u << t;
         PeekSnap& now = s_peek[cur][s_peekGroup][t];
         takeFetchedPeek(now);
+        now.x = now.y = 0;
+        now.w = s_efbW;
+        now.h = EFB_H;
+        // Fractional scales keep the full blit's sampling phase: cropping
+        // its rounded source edges could select a neighbouring texel.
+        if (peekRegions() && s_scale == floorf(s_scale)) {
+            // Last frame tells us where the rest of this group's peeks are
+            // likely to land. A miss still takes the exact synchronous path;
+            // bounds affect coverage, never the address used to read a pixel.
+            const bool known = prev.pbo && prev.frame + 1 == s_frameNo;
+            const int margin = 16;
+            now.x = std::max(0, std::min(x, known ? prev.minX : x) - margin);
+            now.y = std::max(0, std::min(y, known ? prev.minY : y) - margin);
+            now.w = std::min(s_efbW, std::max(x, known ? prev.maxX : x) + margin + 1) - now.x;
+            now.h = std::min(int(EFB_H), std::max(y, known ? prev.maxY : y) + margin + 1) - now.y;
+        }
+        now.minX = now.maxX = x;
+        now.minY = now.maxY = y;
+        const GLsizeiptr bytes = GLsizeiptr(now.w) * now.h * 4;
         if (!now.pbo) glGenBuffers(1, &now.pbo);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, now.pbo);
         if (now.map) {
@@ -3384,28 +3420,33 @@ static uint32_t peekRaw(int x, int y, bool depth) {
         }
         if (now.fence) glDeleteSync(now.fence);
         glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, peekSource(depth));
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, peekSource(depth, now.x, now.y, now.x + now.w, now.y + now.h));
         glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        if (depth) glReadPixels(0, 0, s_efbW, EFB_H, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
-        else glReadPixels(0, 0, s_efbW, EFB_H, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        if (depth) glReadPixels(now.x, now.y, now.w, now.h, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        else glReadPixels(now.x, now.y, now.w, now.h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
         now.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         now.frame = s_frameNo;
     }
-    PeekSnap& prev = s_peek[cur ^ 1][s_peekGroup][t];
-    if (prev.pbo && prev.frame + 1 == s_frameNo) {
+    PeekSnap& now = s_peek[cur][s_peekGroup][t];
+    now.minX = std::min(now.minX, x);
+    now.minY = std::min(now.minY, y);
+    now.maxX = std::max(now.maxX, x);
+    now.maxY = std::max(now.maxY, y);
+    if (prev.pbo && prev.frame + 1 == s_frameNo && x >= prev.x && y >= prev.y
+        && x < prev.x + prev.w && y < prev.y + prev.h) {
         takeFetchedPeek(prev);
         if (!prev.map) {
             GxTimer tw(&s_waitSeconds);
             glClientWaitSync(prev.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
             glBindBuffer(GL_PIXEL_PACK_BUFFER, prev.pbo);
-            prev.map = static_cast<const uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
+            prev.map = static_cast<const uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(prev.w) * prev.h * 4, GL_MAP_READ_BIT));
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         }
         if (prev.map) {
             uint32_t v;
-            memcpy(&v, prev.map + (size_t(y) * s_efbW + x) * 4, 4);
+            memcpy(&v, prev.map + (size_t(y - prev.y) * prev.w + (x - prev.x)) * 4, 4);
             return v;
         }
     }
