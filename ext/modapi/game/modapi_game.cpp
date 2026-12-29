@@ -1892,8 +1892,15 @@ extern "C" int modg_player_set_ground_tilt(int on)
 // over it at once (no closing and opening between: a count of 3, 2, 1). Its priority (unk3F0) is the lowest, so a
 // game message wanting the balloon closes it and comes up after (startAppearBalloon's queue, unk3F4).
 static char s_fluddText[0x400];
+// Without a text: 1 when his balloon and NPCs' show the letters of a language pack with fonts of its own (Cyrillic, Arabic,
+// Chinese...; its letters.txt), 0 when not.
+extern "C" int port_text_in_letters(const char* utf8, char* out, int size);
 extern "C" int modg_fludd_says(const char* text, float seconds)
 {
+	if (!text) {
+		char none[4];
+		return port_text_in_letters("", none, (int)sizeof none) == 0;
+	}
 	TMarDirector* d = s_stageReady ? gpMarDirector : 0;
 	TGCConsole2* c  = d ? d->getConsole() : 0;
 	if (!c || !text || !c->unk3B0 || !c->unk3B4 || !c->unk3B8 || !c->unk3D4 || !c->unk3D8 || !c->unk3DC
@@ -1905,9 +1912,11 @@ extern "C" int modg_fludd_says(const char* text, float seconds)
 		return 0;
 	memset(s_fluddText, 0, sizeof s_fluddText);
 	size_t n = 0;
-	for (const char* q = text; *q && n < sizeof s_fluddText - 2; q++) {
+	static char given[0x400];
+	port_text_for_game(text, given, (int)sizeof given); // one byte a letter
+	for (const char* q = given; *q && n < sizeof s_fluddText - 2; q++) {
 		const unsigned char ch = (unsigned char)*q;
-		if (ch == '\n' || (ch >= 0x20 && ch < 0x7F && ch != '@' && ch != '#' && ch != '%' && ch != '$' && ch != '+'
+		if (ch == '\n' || (ch >= 0x20 && ch != 0x7F && ch != '@' && ch != '#' && ch != '%' && ch != '$' && ch != '+'
 		                    && ch != '<' && ch != '>')) // (the balloon colours a word after those)
 			s_fluddText[n++] = (char)ch;
 	}
