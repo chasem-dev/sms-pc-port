@@ -514,6 +514,16 @@ if(WIN32 AND SMS_ARCH STREQUAL "64")
   target_link_libraries(sms_windows_stack_test PRIVATE Threads::Threads)
   target_link_options(sms_windows_stack_test PRIVATE -Wl,--image-base,0x400000
     -Wl,--disable-dynamicbase -Wl,--disable-high-entropy-va)
+  # The OSThread scheduler on those stacks: none is given away while in use.
+  add_executable(sms_thread_stack_test EXCLUDE_FROM_ALL platform/os/tests/thread_stack_test.cpp
+    platform/os/os_thread.cpp platform/os/windows_stack.cpp)
+  target_include_directories(sms_thread_stack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/platform
+    ${SMS_PORT_SRC} ${SMS_PORT_SRC}/port_include ${SMS_DECOMP_INCLUDE_DIRS})
+  target_compile_definitions(sms_thread_stack_test PRIVATE ${SMS_COMMON_DEFS})
+  set_target_properties(sms_thread_stack_test PROPERTIES CXX_STANDARD 11 CXX_EXTENSIONS ON)
+  target_link_libraries(sms_thread_stack_test PRIVATE Threads::Threads)
+  target_link_options(sms_thread_stack_test PRIVATE -Wl,--image-base,0x400000
+    -Wl,--disable-dynamicbase -Wl,--disable-high-entropy-va)
 endif()
 # The OSThread scheduler on its own (platform/os/tests/thread_cancel_test.cpp),
 # with the GX self-tests' option, as CI's window job builds them. Not on

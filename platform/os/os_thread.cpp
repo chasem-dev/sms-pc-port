@@ -160,6 +160,9 @@ struct LowStack {
 	pthread_t th;
 	bool used;
 	void* argument;
+#ifdef _WIN64
+	void* watch; // the thread on it, see port_win64_thread_watch
+#endif
 };
 std::vector<LowStack*> g_low_stacks;
 
@@ -172,8 +175,19 @@ LowStack* low_stack()
 		if (pthread_tryjoin_np(ls->th, NULL) == 0)
 			return ls;
 #elif defined(_WIN64)
-		if (_pthread_tryjoin(ls->th, NULL) == 0)
+		// Not _pthread_tryjoin: winpthreads (up to 14.0) says a thread has
+		// ended before it has left, and reuses its record for the next
+		// pthread_create at once. The old thread's detach callback, still to
+		// run, then marks the new thread as ended, and its stack went to a
+		// second thread while it ran: Super Mario Eclipse, whose music thread
+		// lives as long as the game, crashed loading Delfino Plaza. A thread
+		// Windows calls finished has run that callback, so the join (which
+		// then does not wait) frees a record nothing touches any more.
+		if (port_win64_thread_gone(ls->watch)) {
+			ls->watch = NULL;
+			pthread_join(ls->th, NULL);
 			return ls;
+		}
 #endif
 	}
 	void* p = port_low_alloc(kLowStackSize);
@@ -181,7 +195,9 @@ LowStack* low_stack()
 		port_log("[os] no memory below 2 GiB for a thread stack\n");
 		abort();
 	}
-	LowStack* ls = new LowStack{p, pthread_t(), true, NULL};
+	LowStack* ls = new LowStack();
+	ls->base = p;
+	ls->used = true;
 	g_low_stacks.push_back(ls);
 	return ls;
 }
@@ -189,6 +205,8 @@ LowStack* low_stack()
 void* windows_host_entry(void* argument)
 {
 	LowStack* stack = (LowStack*)argument;
+	// Before host_entry takes g_cpu, so before any low_stack that follows.
+	stack->watch = port_win64_thread_watch();
 	return port_win64_stack_call(stack->base, kLowStackSize, host_entry, stack->argument);
 }
 #endif

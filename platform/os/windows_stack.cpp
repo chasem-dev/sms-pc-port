@@ -118,4 +118,20 @@ void port_win64_thread_exit(void)
 	// callback return on its original stack and performs its normal cleanup.
 	sms_win64_stack_leave(exit_point);
 }
+
+void* port_win64_thread_watch(void)
+{
+	HANDLE watch = NULL;
+	if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &watch, SYNCHRONIZE, FALSE, 0))
+		return NULL;
+	return watch;
+}
+
+bool port_win64_thread_gone(void* watch)
+{
+	if (!watch || WaitForSingleObject(watch, 0) != WAIT_OBJECT_0)
+		return false;
+	CloseHandle(watch);
+	return true;
+}
 #endif
