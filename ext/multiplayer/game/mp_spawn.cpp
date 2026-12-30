@@ -23,6 +23,7 @@
 #include <Strategic/ObjManager.hpp>
 #include <Strategic/Strategy.hpp>
 #include <Enemy/Conductor.hpp>
+#include <Enemy/SmallEnemy.hpp>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,7 @@ struct Spawned {
 };
 Spawned s_spawned[kMostSpawned];
 int s_spawnedCount, s_solidCount;
+int s_localCopies; // mods' copies this stage (port_spawn_copy)
 
 u32 be32(const u8* p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
 u16 be16(const u8* p) { return (u16)(p[0] << 8 | p[1]); }
@@ -179,6 +181,15 @@ TLiveActor* copyOf(TLiveActor* orig, const MpgCmd& c)
 	TLiveActor* copy       = made ? dynamic_cast<TLiveActor*>(made) : nullptr;
 	if (copy) {
 		copy->load(body);
+		// An enemy that carries a blue or a red coin makes that coin in loadAfter, into the item
+		// manager's array, which has no room to spare and no check (TObjManager::manageObj): it wrote
+		// over what lay after it. A copy carries an ordinary coin (there is one of each blue and red
+		// one), and the managers have room for whatever else a copy's loadAfter makes.
+		if (TSmallEnemy* e = dynamic_cast<TSmallEnemy*>(copy))
+			if ((u32)e->mCoinId < 0x32 || e->mCoinId == 200)
+				e->mCoinId = 100;
+		roomIn(gpItemManager);
+		roomIn(gpMapObjManager);
 		copy->loadAfter();
 	}
 	s_copying = false;
@@ -284,12 +295,33 @@ extern "C" int port_spawn_record_of(const void* object, const void** record, uns
 	return 0;
 }
 
+// A copy of one of the stage's objects made for a mod (api->actor->copy), in this game only (not told to
+// other players): as MpSpawn makes one, at x y z turned yaw. Null when it cannot be (none of its record, the
+// stage's heap nearly full, too many this stage).
+extern "C" void* port_spawn_copy(void* actor, float x, float y, float z, float yaw)
+{
+	TLiveActor* orig = static_cast<TLiveActor*>(actor);
+	if (!orig || s_localCopies >= kMostSpawned)
+		return nullptr;
+	JKRHeap* heap = JKRHeap::getCurrentHeap();
+	if (heap && (u32)heap->getTotalFreeSize() < kHeapRoom)
+		return nullptr;
+	MpgCmd c;
+	memset(&c, 0, sizeof c);
+	c.f[0] = x, c.f[1] = y, c.f[2] = z, c.f[3] = yaw;
+	TLiveActor* made = copyOf(orig, c);
+	if (made)
+		s_localCopies++;
+	return made;
+}
+
 void MpSpawnStageSetup()
 {
 	// this stage's records are all in; the next ones are another stage's
 	s_fresh        = true;
 	s_spawnedCount = 0;
 	s_solidCount   = 0;
+	s_localCopies  = 0;
 }
 
 TLiveActor* MpSpawned(int id)

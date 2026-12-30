@@ -1637,6 +1637,19 @@ void glcForgetTexture(GLuint tex) {
         if (g_glc.tex[u] == tex) g_glc.tex[u] = ~0u;
 }
 
+// GXPC_SetObjectCut: the plane, then the move's three rows; what colour the inside is
+static float s_objectCut[16];
+static uint32_t s_objectCutIn;
+static bool s_objectCutOn;
+const float* objectCutNow() { return s_objectCutOn ? s_objectCut : nullptr; }
+// GXPC_SetObjectBite: its space's three rows, the balls; how ragged, how thick; what colour the inside is
+static float s_objectBite[36], s_objectBiteP[4];
+static uint32_t s_objectBiteIn;
+static bool s_objectBiteOn;
+const float* objectBiteNow() { return s_objectBiteOn ? s_objectBite : nullptr; }
+// GXPC_SetObjectAlpha: the draws now see-through, 1 not
+static float s_objectAlpha = 1.0f;
+
 static void applyGlState() {
     GlCache& c = g_glc;
     int W = scaled(s_efbW), H = scaled(EFB_H);
@@ -1678,7 +1691,7 @@ static void applyGlState() {
         c.frontFace = GL_CCW;
         glFrontFace(GL_CCW);
     }
-    if (cull == 0 || s_bclass != PRIM_TRIS || s_bwidened) glcCap(GL_CULL_FACE, c.cull, false);
+    if (cull == 0 || s_bclass != PRIM_TRIS || s_bwidened || objectCutNow() || objectBiteNow()) glcCap(GL_CULL_FACE, c.cull, false);
     else {
         glcCap(GL_CULL_FACE, c.cull, true);
         GLenum cf = cull == 1 ? GL_BACK : cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK;
@@ -1784,6 +1797,23 @@ static void applyGlState() {
     } else {
         glcCap(GL_COLOR_LOGIC_OP, c.logic, false);
         glcCap(GL_BLEND, c.blend, false);
+    }
+    // one object see-through (GXPC_SetObjectAlpha): its colour mixed over what is behind it by that much,
+    // writing no depth, whatever its own material asks
+    if (s_objectAlpha < 1.0f && !((cm >> 1) & 1 && !(cm & 1))) {
+        glcCap(GL_COLOR_LOGIC_OP, c.logic, false);
+        glcCap(GL_BLEND, c.blend, true);
+        blendEq(GL_FUNC_ADD, GL_FUNC_ADD);
+        if (!(c.blendColor[3] == s_objectAlpha) || !(c.blendColor[0] == 0.0f)) {
+            c.blendColor[0] = c.blendColor[1] = c.blendColor[2] = 0.0f;
+            c.blendColor[3] = s_objectAlpha;
+            glBlendColor(0, 0, 0, s_objectAlpha);
+        }
+        blendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
+        if (c.depthMask != GL_FALSE) {
+            c.depthMask = GL_FALSE;
+            glDepthMask(GL_FALSE);
+        }
     }
 
     // GX's near and far clipping is the two clip distances. GL's own depth
@@ -2473,6 +2503,28 @@ void flushBatch() {
         const float c[4] = {float(t >> 24) / 255.0f, float((t >> 16) & 255) / 255.0f, float((t >> 8) & 255) / 255.0f,
                             float(t & 255) / 255.0f};
         glUniform4fv(sp->uObjTint, 1, c);
+        if (sp->uObjCover >= 0) glUniform1f(sp->uObjCover, objectTintCoverNow() ? 1.0f : 0.0f);
+    }
+
+    // one object cut by a plane (GXPC_SetObjectCut)
+    if (sp->uCut >= 0 && objectCutNow()) {
+        glUniform4fv(sp->uCut, 4, objectCutNow());
+        // the inside is seen where the game leaves the backs of faces out (not on what has two sides)
+        const bool backs = ((g.bp[BP_GENMODE] >> 14) & 3) == 1;
+        const uint32_t t = s_objectCutIn;
+        const float c[4] = {float(t >> 24) / 255.0f, float((t >> 16) & 255) / 255.0f, float((t >> 8) & 255) / 255.0f,
+                            backs ? float(t & 255) / 255.0f : 0.0f};
+        if (sp->uCutIn >= 0) glUniform4fv(sp->uCutIn, 1, c);
+    }
+
+    // one object with a bite taken out of it (GXPC_SetObjectBite)
+    if (sp->uBite >= 0 && objectBiteNow()) {
+        glUniform4fv(sp->uBite, 9, objectBiteNow());
+        const bool backs = ((g.bp[BP_GENMODE] >> 14) & 3) == 1;
+        const uint32_t t = s_objectBiteIn;
+        const float c[4] = {float(t >> 24) / 255.0f, float((t >> 16) & 255) / 255.0f, float((t >> 8) & 255) / 255.0f, backs ? 1.0f : 0.0f};
+        if (sp->uBiteIn >= 0) glUniform4fv(sp->uBiteIn, 1, c);
+        if (sp->uBiteP >= 0) glUniform4fv(sp->uBiteP, 1, s_objectBiteP);
     }
 
     uploadUniforms(sp, texW, texH);
@@ -2524,7 +2576,7 @@ void flushBatch() {
     const size_t vOff = streamed ? pc[np - 2].at : 0, iOff = streamed ? pc[np - 1].at : 0;
     const GLint streamBase = GLint(vOff / s_bstride);
     GLenum mode = s_bclass == PRIM_TRIS ? GL_TRIANGLES : s_bclass == PRIM_LINES ? GL_LINES : GL_POINTS;
-    bool earlyFallback = !shaderHasEarlyFragmentTests() && earlyZWritesRejected();
+    bool earlyFallback = !shaderHasEarlyFragmentTests() && earlyZWritesRejected() && !objectCutNow() && !objectBiteNow();
     // The batch's index ranges in order: (VAO, byte offset of the indices, count, base vertex).
     struct Range {
         GLuint vao;
@@ -3158,6 +3210,8 @@ void executeCopy(uint32_t ctrl) {
 // GXPC_SetObjectTint: the colour of the draws now, 0 none. A batch keeps one.
 static uint32_t s_objectTint = 0;
 uint32_t objectTintNow() { return s_objectTint; }
+int s_objectCover = 0; // (GXPC_SetObjectTintCover)
+int objectTintCoverNow() { return s_objectCover; }
 
 }  // namespace gx
 
@@ -3525,6 +3579,52 @@ static void hudReanchor() {
     if (now == s_hudAnchor) return;
     if (now < 0.0f || s_hudAnchor < 0.0f || hudOffset(now) != hudOffset(s_hudAnchor)) flushBatch();
     s_hudAnchor = now;
+}
+
+void GXPC_SetObjectAlpha(float alpha) {
+    if (alpha > 1.0f) alpha = 1.0f;
+    if (alpha < 0.0f) alpha = 0.0f;
+    if (alpha == s_objectAlpha) return;
+    flushBatch();
+    s_objectAlpha = alpha;
+}
+
+void GXPC_SetObjectCut(const float plane[4], const float move[12], uint32_t inside) {
+    if (!plane || !move) {
+        if (!s_objectCutOn) return;
+        flushBatch();
+        s_objectCutOn = false;
+        return;
+    }
+    flushBatch();
+    memcpy(s_objectCut, plane, 4 * sizeof(float));
+    memcpy(s_objectCut + 4, move, 12 * sizeof(float));
+    s_objectCutIn = inside;
+    s_objectCutOn = true;
+}
+
+void GXPC_SetObjectBite(const float space[12], const float balls[16], const float body[6], float rough, float thick, float loose, uint32_t inside) {
+    if (!space || !balls || !body || !(rough > 0.0f)) {
+        if (!s_objectBiteOn) return;
+        flushBatch();
+        s_objectBiteOn = false;
+        return;
+    }
+    flushBatch();
+    memcpy(s_objectBite, space, 12 * sizeof(float));
+    memcpy(s_objectBite + 12, balls, 16 * sizeof(float));
+    for (int i = 0; i < 3; i++) s_objectBite[28 + i] = body[i], s_objectBite[32 + i] = 1.0f / fmaxf(body[3 + i], 1e-3f);
+    s_objectBiteP[0] = rough, s_objectBiteP[1] = thick, s_objectBiteP[2] = loose;
+    s_objectBiteIn = inside;
+    s_objectBiteOn = true;
+}
+
+// GXPC_SetObjectTintCover: the tint now a coat (over light parts too), 0 as ever
+void GXPC_SetObjectTintCover(int cover) {
+    cover = cover ? 1 : 0;
+    if (cover == gx::s_objectCover) return;
+    flushBatch();
+    gx::s_objectCover = cover;
 }
 
 void GXPC_SetObjectTint(uint32_t rgba) {

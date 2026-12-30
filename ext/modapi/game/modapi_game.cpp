@@ -32,6 +32,8 @@
 #include <NPC/NpcBase.hpp>
 #include <Enemy/Enemy.hpp>
 #include <Player/Mario.hpp>
+#include <Player/MarioAnimeData.hpp>
+#include <M3DUtil/M3UModelMario.hpp>
 #include <Player/MarioCap.hpp>
 #include <Player/WaterGun.hpp>
 #include <Player/Yoshi.hpp>
@@ -1602,12 +1604,12 @@ extern "C" int modg_object_set_color(SmsObject o, int which, SmsColor c)
 
 // One object drawn in a colour of its own (game->object_set_tint): its
 // J3DModel's shape packets, which its model data shares with no one.
-static int tintModel(J3DModel* model, SmsColor c)
+static int tintModel(J3DModel* model, SmsColor c, int cover = 0)
 {
 	if (!model || !model->getModelData() || !model->getShapePacketArray())
 		return 0;
-	port_ext_set_model_tint(model, model->getShapePacketArray(),
-	                        (unsigned)(model->getModelData()->getShapeNum() * sizeof(J3DShapePacket)), c);
+	port_ext_set_model_tint_cover(model, model->getShapePacketArray(),
+	                              (unsigned)(model->getModelData()->getShapeNum() * sizeof(J3DShapePacket)), c, cover);
 	return 1;
 }
 
@@ -1639,14 +1641,33 @@ static void applyPendingTints()
 
 static void clearPendingTints() { s_pendingTintCount = 0; }
 
-extern "C" int modg_object_set_tint(SmsObject o, SmsColor c)
+static int setTint(SmsObject o, SmsColor c, int cover)
 {
 	JDrama::TNameRef* r = o ? ref(o) : 0;
+	// Mario (or another TMario: Shadow Mario, Il Piantissimo): his body's model and his hands' (each kept
+	// tinted, the ones not in his hands now too)
+	if (TMario* m = r ? dynamic_cast<TMario*>(r) : 0) {
+		int done = m->mModel ? tintModel(m->mModel->getModel(), c, cover) : 0;
+		for (int i = 0; i < 2; i++)
+			for (int j = 0; j < 2; j++)
+				if (m->mHandModels[i][j])
+					tintModel(m->mHandModels[i][j], c, cover);
+		if (m->mRHand4ndModel)
+			tintModel(m->mRHand4ndModel, c, cover);
+		if (TMarioCap* cap = m->mCap) { // his head's models: the cap, his hair (on and off)
+			if (cap->unkC)
+				tintModel(cap->unkC, c, cover);
+			for (int i = 0; i < 4; i++)
+				if (cap->unk10[i] && cap->unk10[i] != cap->unkC)
+					tintModel(cap->unk10[i], c, cover);
+		}
+		return done;
+	}
 	TLiveActor* a       = r ? dynamic_cast<TLiveActor*>(r) : 0;
 	if (!a)
 		return 0;
 	if (a->getMActor())
-		return tintModel(a->getMActor()->getModel(), c);
+		return tintModel(a->getMActor()->getModel(), c, cover);
 	for (int i = 0; i < s_pendingTintCount; i++)
 		if (s_pendingTints[i].actor == a) {
 			s_pendingTints[i].color = c; // 0 too: it then takes none
@@ -1658,6 +1679,97 @@ extern "C" int modg_object_set_tint(SmsObject o, SmsColor c)
 	s_pendingTints[s_pendingTintCount].color = c;
 	s_pendingTintCount++;
 	return 1;
+}
+
+extern "C" int modg_object_set_tint(SmsObject o, SmsColor c) { return setTint(o, c, 0); }
+
+// A coat (game->object_set_coat): the tint over its light parts too
+extern "C" int modg_object_set_coat(SmsObject o, SmsColor c) { return setTint(o, c, 1); }
+
+// One actor's model drawn see-through (actor->set_model_alpha), with its tint if it has one: like the tint,
+// on its J3DModel's shape packets, kept till set back to 1 or the stage changes
+extern "C" int modg_actor_set_model_alpha(SmsObject o, float alpha)
+{
+	JDrama::TNameRef* r = o ? ref(o) : 0;
+	TLiveActor* a       = r ? dynamic_cast<TLiveActor*>(r) : 0;
+	J3DModel* model     = a && a->getMActor() ? a->getMActor()->getModel() : 0;
+	if (!model || !model->getModelData() || !model->getShapePacketArray())
+		return 0;
+	port_ext_set_model_alpha(model, model->getShapePacketArray(),
+	                         (unsigned)(model->getModelData()->getShapeNum() * sizeof(J3DShapePacket)), alpha);
+	return 1;
+}
+
+// One actor's model cut by a plane, its halves each moved (actor->set_cut); NULL whole again
+extern "C" int modg_actor_set_cut(SmsObject o, const SmsCut* cut)
+{
+	JDrama::TNameRef* r = o ? ref(o) : 0;
+	TLiveActor* a       = r ? dynamic_cast<TLiveActor*>(r) : 0;
+	J3DModel* model     = a && a->getMActor() ? a->getMActor()->getModel() : 0;
+	if (!model || !model->getModelData() || !model->getShapePacketArray())
+		return 0;
+	const unsigned bytes = (unsigned)(model->getModelData()->getShapeNum() * sizeof(J3DShapePacket));
+	if (!cut) {
+		port_ext_set_model_cut(model, model->getShapePacketArray(), bytes, 0, 0, 0, 0, 0);
+		return 1;
+	}
+	const float l = cut->normal.x * cut->normal.x + cut->normal.y * cut->normal.y + cut->normal.z * cut->normal.z;
+	if (!(l > 1e-6f))
+		return 0;
+	const float k = 1.0f / sqrtf(l), n[3] = {cut->normal.x * k, cut->normal.y * k, cut->normal.z * k};
+	port_ext_set_model_cut(model, model->getShapePacketArray(), bytes, &cut->at.x, n, &cut->above[0][0], &cut->below[0][0],
+	                       cut->inside);
+	return 1;
+}
+
+// One actor's model with a bite taken out of it (actor->set_bite); NULL whole again
+extern "C" int modg_actor_set_bite(SmsObject o, const SmsBite* bite)
+{
+	JDrama::TNameRef* r = o ? ref(o) : 0;
+	TLiveActor* a       = r ? dynamic_cast<TLiveActor*>(r) : 0;
+	J3DModel* model     = a && a->getMActor() ? a->getMActor()->getModel() : 0;
+	if (!model || !model->getModelData() || !model->getShapePacketArray())
+		return 0;
+	const unsigned bytes = (unsigned)(model->getModelData()->getShapeNum() * sizeof(J3DShapePacket));
+	if (!bite) {
+		port_ext_set_model_bite(model, model->getShapePacketArray(), bytes, 0, 0, 0, 0, 0, 0, 0);
+		return 1;
+	}
+	if (!(bite->rough > 0.0f))
+		return 0;
+	float balls[16];
+	for (int i = 0; i < 4; i++) {
+		balls[i * 4]     = bite->at[i].x;
+		balls[i * 4 + 1] = bite->at[i].y;
+		balls[i * 4 + 2] = bite->at[i].z;
+		balls[i * 4 + 3] = bite->radius[i];
+	}
+	const float body[6] = {bite->body.x, bite->body.y, bite->body.z, bite->reach.x, bite->reach.y, bite->reach.z};
+	port_ext_set_model_bite(model, model->getShapePacketArray(), bytes, &bite->frame[0][0], balls, body, bite->rough,
+	                        bite->thick, bite->loose, bite->inside);
+	return 1;
+}
+
+// The box a joint's own part of an actor's model fills, in the joint's frame, and that frame as it is posed
+extern "C" int modg_actor_joint_box(SmsObject o, int joint, float frame[3][4], SmsVec3* low, SmsVec3* high)
+{
+	JDrama::TNameRef* r = o ? ref(o) : 0;
+	TLiveActor* a       = r ? dynamic_cast<TLiveActor*>(r) : 0;
+	J3DModel* model     = a && a->getMActor() ? a->getMActor()->getModel() : 0;
+	J3DModelData* data  = model ? model->getModelData() : 0;
+	if (!data || joint < 0 || joint >= (int)data->getJointNum() || !frame || !low || !high)
+		return 0;
+	J3DJoint* j = data->getJointNodePointer((u16)joint);
+	if (!j)
+		return 0;
+	MtxPtr m = model->getAnmMtx(joint);
+	for (int y = 0; y < 3; y++)
+		for (int x = 0; x < 4; x++)
+			frame[y][x] = m[y][x];
+	const Vec &lo = j->getMin(), &hi = j->getMax();
+	low->x = lo.x, low->y = lo.y, low->z = lo.z;
+	high->x = hi.x, high->y = hi.y, high->z = hi.z;
+	return lo.x < hi.x || lo.y < hi.y || lo.z < hi.z ? 1 : 0;
 }
 
 extern "C" void modg_game_code(char* out)
